@@ -5,6 +5,7 @@
 #include "ih_pwm.h"
 #include "ih_program.h"
 #include "ih_workpiece.h"
+#include "ih_vision.h"
 #include "ih_history.h"
 #include "ih_tracking.h"
 #include "ih_power.h"
@@ -405,6 +406,7 @@ void App_Task(void)
   }
   Hmi_Task();
   BenchTask(HAL_GetTick());
+  Vision_Task(HAL_GetTick(),History_Generation(),start_tick,(uint8_t)History_Recording(),fault_mask);
   if ((uint32_t)(now - led_tick) >= 500U) {
     led_tick = now; HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_13);
   }

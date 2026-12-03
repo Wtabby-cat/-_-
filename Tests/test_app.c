@@ -37,6 +37,8 @@ static unsigned relay_closes;
 #define EXPECT_OCP_CODE(peak) IH_DAC_CODE(IH_HW_OCP_V)
 static int freeze_bus_tick;
 static int phase_enabled=1;
+static uint8_t vision_recording;
+static uint32_t vision_run,vision_fault;
 static uint32_t invalid_phase_at100=4001U;
 static uint8_t phase_diagnostics_frozen;
 static int force_power;
@@ -63,6 +65,8 @@ void Hmi_Init(void) { }
 void Hmi_Task(void) { }
 void Workpiece_Init(void) { }
 void Workpiece_Task(void) { }
+void Vision_Task(uint32_t now,uint32_t run,uint32_t origin,uint8_t recording,uint32_t fault)
+{ (void)now; (void)origin; vision_recording=recording; vision_run=run; vision_fault=fault; }
 int Hmi_LinkHealthy(void) { return link_ok; }
 void Measurement_Init(void) { }
 void Measurement_Task(void) {
@@ -130,6 +134,7 @@ static void start_and_wait(void)
   assert(History_Recording() && History_Generation()==generation+1U);
   for(wait=0;wait<30000 && (!Tracking_Locked() || dbg_pwm_softstart || App_State()!=IH_RUNNING);++wait) step(1);
   assert(App_State()==IH_RUNNING && Tracking_Locked() && !dbg_pwm_softstart);
+  assert(vision_recording && vision_run==History_Generation() && !vision_fault);
   assert(dbg_pwm_phase10>=IH_POWER_MIN_PHASE10 && dbg_pwm_phase10<=IH_POWER_MAX_PHASE10); }
 static void reset(void)
 { step(IH_RESET_STABLE_MS+1U); assert(App_ResetFault()); assert(App_State()==IH_IDLE); }
@@ -512,6 +517,7 @@ int main(int argc, char **argv)
   dbg_phase_rms_i_adc_v=0.3f; dbg_phase_rms_v_adc_v=0.6f;
   step(IH_TRACK_SIGNAL_MS+30U);
   assert((App_Faults()&IH_FAULT_TRACK) && !dbg_pwm_en && dbg_relay && !Tracking_Locked());
+  assert(!vision_recording && (vision_fault&IH_FAULT_TRACK));
   dbg_phase_reject=7; dbg_phase_quality_i=0; dbg_phase_rms_i_adc_v=0; step(30);
   assert(dbg_trip_phase_reject==1 && dbg_trip_phase_samples==42 && dbg_trip_phase_quality_i==0.82f);
   assert(dbg_trip_pwm_freq100>0 && dbg_track_trip_state==TRACK_ACQUIRE);

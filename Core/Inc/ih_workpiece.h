@@ -7,10 +7,8 @@ typedef struct {
   uint32_t sample_tick;
   uint8_t valid, region_valid;
 } WorkpieceTemperature;
-/* USART2 transport only: no sensor protocol has been selected. Transport is
- * disabled by default (IH_WORKPIECE_UART_ENABLED=0). Enable only after device,
- * electrical interface, baud and parser are configured. Call Submit after a complete,
- * validated device frame has been converted to Celsius, in the foreground. */
+/* Nonblocking USART2 transport. The vision protocol submits validated Celsius
+ * data in the foreground. Other builds can disable the transport in ih_config.h. */
 void Workpiece_Init(void);
 void Workpiece_Task(void);
 int Workpiece_Submit(float celsius, uint32_t sample_tick);
@@ -21,7 +19,7 @@ void Workpiece_Invalidate(void);
 void Workpiece_Get(WorkpieceTemperature *out, uint32_t now);
 /* Copies to owned storage; nonblocking, returns 0 while busy/on failure. */
 int Workpiece_Transmit(const uint8_t *bytes, uint16_t length);
-/* Weak no-op hooks for the future device-specific foreground parser. */
+/* Foreground parser hooks. Transport-only builds retain the weak no-op defaults. */
 void Workpiece_ProtocolByte(uint8_t byte, uint32_t now);
 void Workpiece_ProtocolReset(void);
 void Workpiece_RxCompleteCallback(UART_HandleTypeDef *uart);

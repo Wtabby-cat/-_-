@@ -2,6 +2,7 @@
  * against host registers. ScanConvMode must not discard injected rank 2. */
 #include "main.h"
 #include "ih_app.h"
+#include "ih_config.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -87,8 +88,12 @@ int main(void)
   assert(((fake_gpioa.PUPDR>>(7U*2U))&3U)==GPIO_NOPULL);
   assert(((fake_gpioa.AFR[1]>>(7U*4U))&15U)==GPIO_AF7_USART2);
   assert(((fake_gpiob.AFR[0]>>(3U*4U))&15U)==GPIO_AF7_USART2);
+#if IH_WORKPIECE_UART_ENABLED
+  assert(uart2_irqs==1U && ((fake_gpioa.PUPDR>>(15U*2U))&3U)==GPIO_PULLUP);
+  puts("PASS: vision USART2 enables PA15 RX and PB3 TX without changing PA7 analog/no-pull");
+#else
   assert(uart2_irqs==0U && ((fake_gpioa.PUPDR>>(15U*2U))&3U)==GPIO_NOPULL);
-  puts("PASS: reserved USART2 MSP leaves PA7 analog/no-pull and does not enable RX pull-up or IRQ");
+#endif
   puts("PASS: actual COMP2 MSP and GPIO HAL leave PA7 analog with pull-down disabled");
   hadc1.Instance=&fake_adc1;
   Test_MX_ADC2_Init();

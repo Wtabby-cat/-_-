@@ -13,4 +13,5 @@ typedef struct {
 void Program_Init(void);
 int Program_Apply(const HeatProgram *program);
 const HeatProgram *Program_Get(void);
+uint32_t Program_Revision(void);
 #endif

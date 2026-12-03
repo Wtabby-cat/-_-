@@ -421,6 +421,11 @@
               <FilePath>../Core/Src/ih_workpiece.c</FilePath>
             </File>
             <File>
+              <FileName>ih_vision.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Core/Src/ih_vision.c</FilePath>
+            </File>
+            <File>
               <FileName>ih_uart.c</FileName>
               <FileType>1</FileType>
               <FilePath>../Core/Src/ih_uart.c</FilePath>

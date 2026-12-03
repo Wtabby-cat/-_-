@@ -88,10 +88,9 @@
 #define IH_TEMP2_OFFSET_C         0.0f
 #endif
 #define IH_TEMP_FILTER_ALPHA      0.25f
-/* USART2: PA15 RX, PB3 TX. Provisional baud/age until sensor is selected;
- * default protocol hooks do NOT decode data or transmit requests. */
+/* USART2 PC vision link: PA15 RX, PB3 TX, 115200 8N1. */
 #ifndef IH_WORKPIECE_UART_ENABLED
-#define IH_WORKPIECE_UART_ENABLED  0
+#define IH_WORKPIECE_UART_ENABLED  1
 #endif
 #define IH_WORKPIECE_UART_BAUD     115200U
 #define IH_WORKPIECE_STALE_MS      2000U
@@ -160,7 +159,7 @@
 #define IH_HMI_QUERY_TIMEOUT_MS   600U
 #define IH_HMI_RESYNC_MS          3000U
 /* Visible build identifier for field diagnostics. */
-#define IH_FW_DIAG_VERSION        120218U
+#define IH_FW_DIAG_VERSION        120219U
 
 /* No guessed physical protection thresholds: configure/save on page 5. */
 #define IH_DEFAULT_OV_V           0

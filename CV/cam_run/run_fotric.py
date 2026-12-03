@@ -1,398 +1,564 @@
-# -*- coding: utf-8 -*-
-"""将已有 FOTRIC 识别代码接入已有 PyQt 窗口。"""
+"""CFRP thermal monitor. Run this file with Python 3.8+ on the PC."""
 
+import argparse
+from pathlib import Path
 import sys
 import threading
-from pathlib import Path
+import time
+from urllib.parse import urlsplit
 
 import cv2
 import numpy as np
-from PyQt5 import QtCore, QtGui, QtWidgets as W
+from PyQt5 import QtCore as C, QtGui as G, QtWidgets as W
+from PyQt5.QtSerialPort import QSerialPort, QSerialPortInfo
 
 import cfrp_thermal_ui as ui
-import fotric_recognition as ir
+import thermal_data as thermal
+from vision_link import Decoder, MASK32, Plan, Recording, Status, frame, setpoint
+
+HERE = Path(__file__).resolve().parent
+STALE_FRAME = 1.0
 
 
 class VideoReader(threading.Thread):
-    """后台读取视频，只保留最新帧，避免界面等待相机。"""
+    """Capture/decode in the background and keep only the most recent frame."""
 
-    def __init__(self, url):
+    def __init__(self, *, url=None, folder=None):
         super().__init__(daemon=True)
-        self.url = url
-        self.stop_event = threading.Event()
-        self.lock = threading.Lock()
+        self.url, self.folder = url, folder
+        self.stop = threading.Event()
         self.latest = None
         self.error = ""
+        self.lock = threading.Lock()
+
+    def publish(self, sample):
+        rgb = np.ascontiguousarray(cv2.cvtColor(sample.image, cv2.COLOR_BGR2RGB))
+        with self.lock:
+            self.latest = time.monotonic(), rgb, sample
+
+    def take(self):
+        with self.lock:
+            result, self.latest = self.latest, None
+        return result
+
+    def matrices(self):
+        revision = None
+        while not self.stop.is_set():
+            try:
+                candidates = [(item.stat().st_mtime_ns, item) for item in self.folder.iterdir()
+                              if item.suffix.lower() in (".csv", ".npy") and item.is_file()]
+                latest = max(candidates, default=None)
+                if latest is not None and latest != revision and time.time_ns()-latest[0] < 2_000_000_000:
+                    matrix = thermal.load_matrix(latest[1])
+                    result, _ = thermal.analysis(thermal.render(matrix), matrix)
+                    self.publish(result)
+                    revision = latest
+                    self.error = ""
+            except (OSError, ValueError, cv2.error, EOFError) as exc:
+                self.error = f"等待下一帧温度矩阵 · {exc}"
+            self.stop.wait(0.10)
 
     def run(self):
+        if self.folder is not None:
+            self.matrices()
+            return
         capture = cv2.VideoCapture()
         try:
-            params = [
-                cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 4000,
-                cv2.CAP_PROP_READ_TIMEOUT_MSEC, 2500,
-            ]
+            params = [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 4000, cv2.CAP_PROP_READ_TIMEOUT_MSEC, 2500]
             if not capture.open(self.url, cv2.CAP_FFMPEG, params):
-                self.error = "无法打开视频流，请检查相机地址和网络连接。"
+                self.error = "连接失败，请核对相机网络与 RTSP 地址"
                 return
-
-            while not self.stop_event.is_set():
-                ok, frame = capture.read()
-                if not ok or frame is None:
-                    self.error = "视频流已中断。"
+            while not self.stop.is_set():
+                valid, image = capture.read()
+                if not valid or image is None:
+                    self.error = "视频流已中断"
                     return
-                with self.lock:
-                    self.latest = frame
+                self.publish(thermal.Analysis(image, None, "RTSP 热像画面", False))
         except cv2.error:
-            self.error = "OpenCV 取流失败，请检查 RTSP 地址和 FFmpeg 支持。"
+            self.error = "OpenCV 无法读取这一路热像"
         finally:
             capture.release()
 
-    def take_frame(self):
-        with self.lock:
-            frame = self.latest
-            self.latest = None
-        return frame
+
+class BoardLink(C.QObject):
+    packet = C.pyqtSignal(list)
+    lost = C.pyqtSignal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.serial = QSerialPort(self)
+        self.serial.setReadBufferSize(4096)
+        self.serial.readyRead.connect(self.read)
+        self.serial.errorOccurred.connect(self.error)
+        self.decoder = Decoder()
+
+    def open(self, name):
+        self.close()
+        self.serial.setPortName(name)
+        self.serial.setBaudRate(115200)
+        self.serial.setDataBits(QSerialPort.Data8)
+        self.serial.setParity(QSerialPort.NoParity)
+        self.serial.setStopBits(QSerialPort.OneStop)
+        self.serial.setFlowControl(QSerialPort.NoFlowControl)
+        return self.serial.open(C.QIODevice.ReadWrite)
+
+    def close(self):
+        self.serial.close()
+        self.decoder = Decoder()
+
+    def read(self):
+        for fields in self.decoder.feed(bytes(self.serial.readAll())):
+            self.packet.emit(fields)
+
+    def error(self, code):
+        if self.serial.isOpen() and code in (QSerialPort.ResourceError, QSerialPort.DeviceNotFoundError,
+                                             QSerialPort.ReadError, QSerialPort.WriteError):
+            message = self.serial.errorString()
+            self.close()
+            self.lost.emit(message)
+
+    def send_temperature(self, stats):
+        if self.serial.isOpen() and self.serial.bytesToWrite() == 0:
+            mean, high, low = (round(t*100) for t in stats)
+            self.serial.write(frame(f"T,{mean},{high},{low}"))
 
 
-class ImageView(W.QLabel):
-    """等比例显示识别结果，缩放窗口时保留图像比例。"""
+class JobSignals(C.QObject):
+    done = C.pyqtSignal(object, object)
+    failed = C.pyqtSignal(str)
 
-    def __init__(self):
+
+class ImageJob(C.QRunnable):
+    def __init__(self, path, directory):
         super().__init__()
-        self.original = None
-        self.setAlignment(QtCore.Qt.AlignCenter)
-        self.setMinimumSize(250, 160)
-        self.setSizePolicy(W.QSizePolicy.Ignored, W.QSizePolicy.Ignored)
-        self.setStyleSheet("background:#151428; color:white; border-radius:6px;")
-        self.clear_frame()
+        self.path, self.directory = path, directory
+        self.signals = JobSignals()
 
-    def clear_frame(self):
-        self.original = None
-        self.setText("打开热像文件，或连接 FOTRIC 628C")
+    def run(self):
+        try:
+            self.signals.done.emit(*thermal.process_file(self.path, self.directory))
+        except (ValueError, OSError, cv2.error, EOFError) as exc:
+            self.signals.failed.emit(str(exc))
 
-    def set_frame(self, bgr):
-        rgb = np.ascontiguousarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
-        h, w = rgb.shape[:2]
-        image = QtGui.QImage(
-            rgb.data, w, h, rgb.strides[0], QtGui.QImage.Format_RGB888
-        ).copy()
-        self.original = QtGui.QPixmap.fromImage(image)
-        self.refresh()
+
+class FotricWindow(W.QMainWindow):
+    def __init__(self, data_dir, auto_port=True):
+        super().__init__()
+        self.setWindowTitle("CFRP 感应加热测温")
+        self.setMinimumSize(1000, 600)
+        self.resize(1240, 720)
+        self.data_dir = Path(data_dir)
+        self.images_dir = self.data_dir / "images"
+        self.record = Recording(self.data_dir / "heating")
+        self.plan = Plan()
+        self.board_status = None
+        self.status_at = self.last_log_at = self.last_send_at = self.last_log_frame = 0.0
+        self.serial_online = False
+        self.auto_port = auto_port
+        self.reader = self.sample = self.image_job = None
+        self.image_path = None
+        self.sample_at = 0.0
+        self.offline = None
+        self.link = BoardLink(self)
+        self.link.packet.connect(self.on_packet)
+        self.link.lost.connect(self.link_lost)
+        self.build_ui()
+        self.timer = C.QTimer(self, interval=66)
+        self.timer.timeout.connect(self.refresh)
+        self.timer.start()
+        self.port_timer = C.QTimer(self, interval=2000)
+        self.port_timer.timeout.connect(self.scan_ports)
+        self.port_timer.start()
+        self.scan_ports()
+
+    def build_ui(self):
+        root = W.QWidget(objectName="root")
+        self.setCentralWidget(root)
+        layout = W.QVBoxLayout(root)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        header = W.QFrame(objectName="header")
+        row = W.QHBoxLayout(header)
+        row.setContentsMargins(22, 14, 22, 14)
+        row.addWidget(ui.label("CFRP 感应加热测温", "title"))
+        row.addStretch()
+        row.addWidget(ui.label("FOTRIC 628C", "headerInfo"))
+        layout.addWidget(header)
+
+        main = W.QVBoxLayout()
+        main.setContentsMargins(15, 13, 15, 13)
+        main.setSpacing(12)
+        layout.addLayout(main, 1)
+        links, links_body = ui.panel()
+        strip = W.QHBoxLayout()
+        self.ports = W.QComboBox()
+        self.ports.setMinimumWidth(130)
+        self.serial_button = W.QPushButton("连接主控", clicked=self.toggle_serial)
+        self.serial_state = ui.label("等待 CH340", "muted")
+        self.camera_state = ui.label("未连接相机", "muted")
+        self.camera_button = W.QPushButton("连接 RTSP", clicked=self.connect_rtsp)
+        self.camera_button.setToolTip("输入相机的视频地址，显示红外热像画面")
+        for widget in (self.ports, self.serial_button, self.serial_state):
+            strip.addWidget(widget)
+        strip.addStretch()
+        for widget in (self.camera_state, self.camera_button):
+            strip.addWidget(widget)
+        links_body.addLayout(strip)
+        main.addWidget(links)
+
+        content = W.QHBoxLayout()
+        main.addLayout(content, 1)
+        thermal_panel, left = ui.panel()
+        self.image_heading = ui.label("实时红外热像", "heading")
+        left.addWidget(self.image_heading)
+        self.image_stack = W.QStackedWidget()
+        self.image_view = ui.ImageView()
+        self.still_view = ui.ImageView()
+        self.image_stack.addWidget(self.image_view)
+        self.image_stack.addWidget(self.still_view)
+        left.addWidget(self.image_stack, 1)
+        content.addWidget(thermal_panel, 5)
+
+        curve_panel, right = ui.panel()
+        title = W.QHBoxLayout()
+        title.addWidget(ui.label("区域温度曲线", "heading"))
+        title.addStretch()
+        self.clock = ui.label("等待 HMI 启动", "muted")
+        title.addWidget(self.clock)
+        right.addLayout(title)
+        self.chart = ui.TemperatureChart()
+        right.addWidget(self.chart, 1)
+        cards = W.QHBoxLayout()
+        self.value_labels = []
+        for name, color in ui.SERIES:
+            card = W.QFrame(objectName="reading")
+            body = W.QVBoxLayout(card)
+            body.setContentsMargins(8, 5, 8, 6)
+            body.setSpacing(2)
+            legend = ui.label(f"●  {name}")
+            legend.setStyleSheet(f"color:{color};font-weight:600")
+            body.addWidget(legend)
+            value = ui.label("—")
+            value.setStyleSheet("font-size:20px;font-weight:600")
+            body.addWidget(value)
+            self.value_labels.append(value)
+            cards.addWidget(card, 1)
+        right.addLayout(cards)
+        self.source_label = ui.label("等待温度数据", "muted")
+        self.source_label.setWordWrap(True)
+        right.addWidget(self.source_label)
+        content.addWidget(curve_panel, 6)
+
+        bottom, body = ui.panel()
+        operations = W.QHBoxLayout()
+        self.file_label = ui.label("尚未开始记录", "muted")
+        self.file_label.setSizePolicy(W.QSizePolicy.Expanding, W.QSizePolicy.Preferred)
+        self.file_label.setWordWrap(True)
+        operations.addWidget(self.file_label, 1)
+        operations.addWidget(W.QPushButton("打开加热记录", clicked=lambda: self.open_folder(self.record.folder)))
+        self.import_button = W.QPushButton("导入单图", clicked=self.import_file)
+        operations.addWidget(self.import_button)
+        self.process_button = W.QPushButton("处理并保存", objectName="primary", clicked=self.process_selected)
+        self.process_button.setEnabled(False)
+        operations.addWidget(self.process_button)
+        operations.addWidget(W.QPushButton("打开单图结果", clicked=lambda: self.open_folder(self.images_dir)))
+        self.return_button = W.QPushButton("返回实时", clicked=self.return_live)
+        self.return_button.hide()
+        operations.addWidget(self.return_button)
+        body.addLayout(operations)
+        main.addWidget(bottom)
+
+    def scan_ports(self):
+        if self.link.serial.isOpen():
+            return
+        previous = self.ports.currentData()
+        available = QSerialPortInfo.availablePorts()
+        matches = [p.portName() for p in available if p.vendorIdentifier() == 0x1A86 or "CH340" in p.description().upper()]
+        if not self.ports.view().isVisible():
+            self.ports.clear()
+            for item in available:
+                self.ports.addItem(f"{item.portName()}  {item.description()}", item.portName())
+            chosen = previous or (matches[0] if len(matches) == 1 else None)
+            if chosen:
+                self.ports.setCurrentIndex(self.ports.findData(chosen))
+        if self.auto_port and len(matches) == 1:
+            self.open_port(matches[0])
+
+    def open_port(self, name):
+        if name and self.link.open(name):
+            self.serial_state.setText(f"{name} · 等待主控")
+            self.serial_button.setText("断开主控")
+        elif name:
+            self.serial_state.setText(f"{name} 打开失败 · {self.link.serial.errorString()}")
+
+    def toggle_serial(self):
+        self.auto_port = False
+        if self.link.serial.isOpen():
+            self.link.close()
+            self.link_lost("已断开")
+        else:
+            self.open_port(self.ports.currentData())
+
+    def link_lost(self, reason):
+        self.serial_state.setText(reason)
+        self.serial_button.setText("连接主控")
+        if self.serial_online:
+            try:
+                self.record.note("主控串口断开，等候续接本次记录")
+            except OSError as exc:
+                self.statusBar().showMessage(str(exc))
+        self.serial_online = False
+
+    def on_packet(self, fields):
+        now = time.monotonic()
+        try:
+            if fields[0] == "P":
+                if self.plan.consume(fields):
+                    try:
+                        self.update_plan()
+                    except OSError as exc:
+                        self.statusBar().showMessage(f"无法写入温度设定：{exc}")
+                return
+            status = Status.parse(fields)
+        except (ValueError, IndexError):
+            return
+        try:
+            if self.board_status and ((status.now_ms-self.board_status.now_ms) & MASK32) > 0x7FFFFFFF:
+                self.record.finish("主控重启")
+                self.plan = Plan()
+            self.board_status, self.status_at = status, now
+            self.serial_online = True
+            self.serial_state.setText(f"{self.link.serial.portName()} · 主控在线")
+            old_revision = self.plan.revision
+            self.plan.expect(status.revision)
+            if self.plan.revision != old_revision:
+                if self.record.file is None:
+                    self.chart.reset_run()
+                self.update_plan()
+            if self.record.observe(status, self.plan.stages):
+                self.chart.reset_run()
+                self.return_live()
+                self.last_log_at = 0.0
+                self.last_log_frame = now-status.elapsed
+            self.chart.running = status.recording
+            if status.faults:
+                self.clock.setText(f"板端故障 0x{status.faults:X}")
+            elif not status.recording:
+                self.clock.setText("记录结束" if self.record.path else "等待 HMI 启动")
+            if self.record.path:
+                prefix = "记录中" if self.record.file else "已保存"
+                self.file_label.setText(f"{prefix} · {self.record.path.name}")
+        except OSError as exc:
+            self.statusBar().showMessage(f"无法写入温度记录：{exc}")
+
+    def update_plan(self):
+        self.chart.stages = self.plan.stages
+        self.record.set_plan(self.plan.stages)
+        self.chart.update()
+
+    def connect_rtsp(self):
+        if self.reader is not None and self.reader.url is not None:
+            self.stop_camera()
+            return
+        address, ok = W.QInputDialog.getText(self, "连接 FOTRIC 628C", "相机对应的完整 RTSP 地址",
+                                            W.QLineEdit.PasswordEchoOnEdit)
+        if ok:
+            try:
+                self.start_camera(url=address.strip())
+            except ValueError as exc:
+                self.statusBar().showMessage(str(exc))
+
+    def start_camera(self, *, url=None, folder=None):
+        if url is not None:
+            address = urlsplit(url)
+            if address.scheme.lower() != "rtsp" or not address.hostname:
+                raise ValueError("请输入完整的 rtsp:// 地址")
+        if folder is not None and not folder.is_dir():
+            raise ValueError("实时温度矩阵文件夹不存在")
+        self.stop_camera()
+        self.return_live()
+        self.reader = VideoReader(url=url, folder=folder)
+        self.reader.start()
+        self.camera_state.setText("等候首帧")
+        self.camera_button.setText("断开 RTSP" if url else "连接 RTSP")
+
+    def stop_camera(self):
+        if self.reader is not None:
+            self.reader.stop.set()
+            self.reader = None
+        self.sample = None
+        self.image_view.clear_frame()
+        self.camera_state.setText("未连接相机")
+        self.camera_state.setToolTip("")
+        self.camera_button.setText("连接 RTSP")
 
     def refresh(self):
-        if self.original is not None:
-            self.setPixmap(self.original.scaled(
-                self.size(),
-                QtCore.Qt.KeepAspectRatio,
-                QtCore.Qt.SmoothTransformation,
-            ))
+        now = time.monotonic()
+        if self.reader is not None:
+            packet = self.reader.take()
+            if packet is not None:
+                self.sample_at, rgb, self.sample = packet
+                self.image_view.set_frame(rgb)
+                self.camera_state.setText("热像在线")
+                self.camera_state.setToolTip(self.sample.source)
+            elif not self.reader.is_alive():
+                error = self.reader.error or "图像流已结束"
+                self.stop_camera()
+                self.statusBar().showMessage(error)
+            elif self.reader.error:
+                self.camera_state.setText("等候新帧")
+                self.camera_state.setToolTip(self.reader.error)
+            elif self.sample is not None and now-self.sample_at > STALE_FRAME:
+                self.camera_state.setText("等候新帧")
+        if self.serial_online and now-self.status_at > 1.5:
+            try:
+                self.record.note("主控状态中断，暂停记录样本")
+            except OSError as exc:
+                self.statusBar().showMessage(str(exc))
+            self.serial_online = False
+            self.serial_state.setText("等候主控状态")
+        fresh = self.sample if self.sample and now-self.sample_at <= STALE_FRAME else None
+        stats = fresh.stats if fresh is not None else None
+        elapsed = self.elapsed(now)
+        if elapsed is not None and self.serial_online and self.record.file:
+            self.clock.setText(f"记录中  {int(elapsed)//60:02d}:{int(elapsed)%60:02d}")
+            if now-self.last_log_at >= 0.2:
+                self.last_log_at = now
+                try:
+                    log_stats = stats if self.sample_at > self.last_log_frame else None
+                    if self.record.append(elapsed, log_stats, fresh.source if log_stats is not None else "无新温度帧"):
+                        self.chart.append(elapsed, log_stats)
+                        if log_stats is not None:
+                            self.last_log_frame = self.sample_at
+                except OSError as exc:
+                    self.statusBar().showMessage(str(exc))
+        if (stats is not None and fresh.calibrated and self.serial_online and
+                self.sample_at > self.last_send_at and now-self.last_send_at >= 0.2):
+            self.last_send_at = now
+            self.link.send_temperature(stats)
+        if self.image_stack.currentWidget() is self.still_view:
+            if self.offline is None:
+                self.show_values(None, None, f"单图预览 · {self.image_path.name}")
+            else:
+                sample, directory = self.offline
+                self.show_values(None, sample.stats, f"单图结果 · {sample.source} · {directory.name}")
+        else:
+            self.show_values(setpoint(self.plan.stages, elapsed or 0), stats,
+                             fresh.source if fresh else "等待有效温度帧")
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
+    def elapsed(self, now):
+        if self.board_status and self.board_status.recording:
+            return self.board_status.elapsed + min(now-self.status_at, 1.5)
+        return None
+
+    def show_values(self, target, stats, source):
+        for widget, value in zip(self.value_labels, (target, *(stats or (None, None, None)))):
+            text = "—" if value is None else f"{value:.1f} °C"
+            if widget.text() != text:
+                widget.setText(text)
+        if self.source_label.text() != source:
+            self.source_label.setText(source)
+
+    def import_file(self):
+        file, _ = W.QFileDialog.getOpenFileName(self, "导入热像或温度矩阵", "",
+            "热像数据 (*.png *.jpg *.jpeg *.bmp *.tif *.tiff *.csv *.npy)")
+        if file:
+            self.preview_file(Path(file))
+
+    def preview_file(self, path):
+        try:
+            image = thermal.read_preview(path)
+            rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+        except (ValueError, OSError, cv2.error, EOFError) as exc:
+            W.QMessageBox.warning(self, "无法导入图像", str(exc))
+            return
+        self.image_path = path
+        self.offline = None
+        self.still_view.set_frame(rgb)
+        self.show_still()
+        self.process_button.setEnabled(True)
+        self.process_button.setToolTip(self.image_path.name)
+        self.statusBar().showMessage(f"已导入 {path.name}，点击处理并保存")
+
+    def show_still(self):
+        self.image_stack.setCurrentWidget(self.still_view)
+        self.image_heading.setText("单图预览")
+        self.return_button.show()
         self.refresh()
 
+    def process_selected(self):
+        if self.image_path:
+            self.show_still()
+            self.process_image(self.image_path)
 
-class FotricWindow(ui.MainWindow):
-    def __init__(self):
-        super().__init__()
-        self.reader = None
-        self.frame = None
-        self.gray = None
-        self.temperatures = None
-        self.roi = None
-        self.sample_bar = None
-        self.source_name = ""
-
-        # 替换左侧示例热像。
-        panel = self.thermal_view.parentWidget().layout()
-        self.image_view = ImageView()
-        panel.replaceWidget(self.thermal_view, self.image_view)
-        self.thermal_view.hide()
-        self.thermal_view.deleteLater()
-
-        # 移除静态演示曲线，避免它被误认为本次实验数据。
-        from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg
-        from matplotlib.figure import Figure
-
-        figure = Figure(figsize=(5, 3), tight_layout=True)
-        self.canvas = FigureCanvasQTAgg(figure)
-        self.axes = figure.add_subplot(111)
-        chart_layout = self.chart.parentWidget().layout()
-        chart_layout.replaceWidget(self.chart, self.canvas)
-        self.chart.hide()
-        self.chart.deleteLater()
-
-        # 更新原界面中的状态标签。
-        self.device_state = next(
-            lab for lab in self.findChildren(W.QLabel)
-            if "未连接" in lab.text()
-        )
-        self.findChild(W.QLabel, "preview").setText("红外图像识别")
-        self.findChild(W.QLabel, "clock").setText("—")
-        for lab in self.findChildren(W.QLabel):
-            if lab.text() == "示例时长":
-                lab.setText("记录时长")
-            elif "青色轮廓" in lab.text():
-                lab.setText("青色矩形为处理范围，绿色轮廓为识别出的加热区域")
-        self.file_label.setText("尚未开始记录")
-
-        toolbar = W.QToolBar("热像采集", self)
-        toolbar.setMovable(False)
-        self.addToolBar(toolbar)
-        toolbar.addAction("打开热像 / CSV", self.open_file)
-        self.csv_action = toolbar.addAction("配对温度 CSV", self.attach_csv)
-        self.live_action = toolbar.addAction("连接相机", self.toggle_live)
-
-        self.dark = W.QCheckBox("暗目标")
-        self.straight = W.QCheckBox("近水平直管")
-        for box in (self.dark, self.straight):
-            toolbar.addWidget(box)
-            box.toggled.connect(self.render_result)
-
-        self.roi_button.setEnabled(True)
-        self.roi_button.setToolTip("框住管件后按 Enter，按 Esc 取消")
-        self.roi_button.clicked.connect(self.choose_roi)
-
-        self.timer = QtCore.QTimer(self)
-        self.timer.setInterval(150)
-        self.timer.timeout.connect(self.update_video)
-
-        self.reset_input()
-        self.statusBar().showMessage("请打开热像图片、温度 CSV，或连接相机。")
-
-    def reset_input(self):
-        self.frame = self.gray = self.temperatures = None
-        self.roi = self.sample_bar = None
-        self.source_name = ""
-        self.csv_action.setEnabled(False)
-        self.roi_button.setEnabled(False)
-        self.image_view.clear_frame()
-        self.show_values(None)
-
-    def show_values(self, values):
-        values = np.asarray([] if values is None else values, dtype=float)
-        values = values[np.isfinite(values)]
-        stats = [values.mean(), values.max(), values.min()] if values.size else []
-
-        self.axes.clear()
-        self.axes.set_ylabel("T / °C")
-        self.axes.set_xticks([0])
-        self.axes.set_xticklabels(["t = 0 s"])
-        self.axes.set_xlim(-1, 1)
-        self.axes.grid(axis="y", alpha=0.25)
-
-        for index, (name, color, _) in enumerate(ui.METRICS):
-            if stats:
-                value = stats[index]
-                self.value_labels[index].setText(f"{value:.1f} °C")
-                self.axes.plot(0, value, "o", color=color)
-            else:
-                self.value_labels[index].setText("—")
-        self.canvas.draw_idle()
-
-    def open_file(self):
-        name, _ = W.QFileDialog.getOpenFileName(
-            self, "打开热像或温度矩阵", "",
-            "热像数据 (*.png *.jpg *.jpeg *.bmp *.tif *.tiff *.csv)"
-        )
-        if not name:
+    def process_image(self, path):
+        if self.image_job is not None:
             return
+        job = ImageJob(path, self.images_dir)
+        job.signals.done.connect(self.image_done)
+        job.signals.failed.connect(self.image_failed)
+        self.image_job = job
+        self.import_button.setEnabled(False)
+        self.process_button.setEnabled(False)
+        self.statusBar().showMessage(f"正在处理 {path.name}")
+        C.QThreadPool.globalInstance().start(job)
 
-        path = Path(name)
+    def image_done(self, result, directory):
+        self.offline = result, directory
+        self.image_job = None
+        self.import_button.setEnabled(True)
+        self.process_button.setEnabled(self.image_path is not None)
+        self.statusBar().showMessage(f"处理图已保存到 {directory.name}")
+        self.refresh()
+
+    def image_failed(self, error):
+        self.image_job = None
+        self.import_button.setEnabled(True)
+        self.process_button.setEnabled(self.image_path is not None)
+        W.QMessageBox.warning(self, "处理失败", error)
+
+    def return_live(self):
+        self.image_stack.setCurrentWidget(self.image_view)
+        self.image_heading.setText("实时红外热像")
+        self.return_button.hide()
+
+    def open_folder(self, folder):
         try:
-            temperatures = None
-            if path.suffix.lower() == ".csv":
-                temperatures = ir.read_temperature(path)
-                gray = temperatures
-                frame = cv2.applyColorMap(ir.gray8(gray), cv2.COLORMAP_INFERNO)
-            else:
-                raw = ir.read_image(path)
-                if raw.ndim == 2:
-                    gray = raw
-                    frame = cv2.cvtColor(ir.gray8(raw), cv2.COLOR_GRAY2BGR)
-                else:
-                    bgr = np.ascontiguousarray(raw[:, :, :3])
-                    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-                    frame = ir.gray8(bgr)
-        except (OSError, ValueError, cv2.error) as exc:
-            W.QMessageBox.warning(self, "读取失败", str(exc))
-            return
-
-        self.stop_video()
-        self.reset_input()
-        self.frame, self.gray = frame, gray
-        self.temperatures = temperatures
-        self.source_name = path.name
-        self.device_state.setText("●  本地文件")
-        self.csv_action.setEnabled(temperatures is None)
-        self.roi_button.setEnabled(True)
-
-        # 仅对原脚本目录中已知的三张样图使用原有标定。
-        bar = ir.SAMPLE_COLORBARS.get(path.name)
-        if bar and path.resolve().parent == ir.HERE:
-            x, y, w, h = ir.SAMPLE_ROI
-            col, top, bottom, _, _ = bar
-            ih, iw = frame.shape[:2]
-            if x+w <= iw and y+h <= ih and 2 <= col < iw-2 and 0 <= top < bottom < ih:
-                self.roi = ir.SAMPLE_ROI
-                self.sample_bar = bar
-                self.straight.setChecked(True)
-
-        self.render_result()
-
-    def attach_csv(self):
-        if self.frame is None or self.reader is not None:
-            return
-        name, _ = W.QFileDialog.getOpenFileName(
-            self, "选择同一帧、逐像素对齐的温度矩阵", "", "CSV (*.csv)"
-        )
-        if not name:
-            return
-        try:
-            temperatures = ir.read_temperature(Path(name))
-            if temperatures.shape != self.frame.shape[:2]:
-                raise ValueError("CSV 与当前图片尺寸不同，可直接打开 CSV 分析。")
-        except (ValueError, OSError) as exc:
-            W.QMessageBox.warning(self, "配对失败", str(exc))
-            return
-
-        self.temperatures = self.gray = temperatures
-        self.render_result()
-
-    def choose_roi(self):
-        if self.frame is None:
-            return
-        # 框选期间固定当前帧，后台取流继续。
-        live = self.reader is not None
-        self.timer.stop()
-        title = "Select tube ROI - ENTER to confirm, ESC to cancel"
-        try:
-            x, y, w, h = cv2.selectROI(
-                title, self.frame.copy(), showCrosshair=False, fromCenter=False
-            )
-            if min(w, h) >= 3:
-                self.roi = (int(x), int(y), int(w), int(h))
-        except cv2.error as exc:
-            W.QMessageBox.warning(self, "框选失败", str(exc))
-        finally:
-            cv2.destroyAllWindows()
-            if live:
-                self.timer.start()
-        self.render_result()
-
-    def render_result(self):
-        if self.frame is None:
-            return
-        if self.roi is None:
-            self.image_view.set_frame(self.frame)
-            self.statusBar().showMessage(f"{self.source_name}　请点击“选择测温区域”。")
-            return
-
-        try:
-            mask, figures = ir.process_roi(
-                self.frame, self.gray, self.roi,
-                self.dark.isChecked(), self.straight.isChecked()
-            )
-            x, y, w, h = self.roi
-            crop = np.s_[y:y+h, x:x+w]
-            overlay = figures[-1][1].copy()
-            cv2.rectangle(overlay, (x, y), (x+w-1, y+h-1), (255, 220, 0), 1)
-            self.image_view.set_frame(overlay)
-
-            values = None
-            if not mask.any():
-                source = "未检出加热区域，可调整选框或切换暗目标"
-            elif self.temperatures is not None:
-                values = self.temperatures[crop][mask]
-                source = "同帧 CSV 逐像素温度"
-            elif self.sample_bar is not None:
-                values = ir.colorbar_values(
-                    self.frame, self.frame[crop][mask], self.sample_bar
-                )
-                source = "截图色标估算"
-            else:
-                source = "仅显示识别结果，尚无对应温度矩阵"
-
-            if values is not None and not np.isfinite(values).any():
-                source += "，掩膜内无有效温度"
-
-            # 普通视频只有画面，温度图保持空白。
-            if self.reader is None:
-                self.show_values(values)
-            self.statusBar().showMessage(
-                f"{self.source_name}　|　{source}　|　掩膜像素 {int(mask.sum())}"
-            )
-        except (cv2.error, ValueError) as exc:
-            self.image_view.set_frame(self.frame)
-            self.show_values(None)
-            self.statusBar().showMessage(f"本帧识别失败：{exc}")
-
-    def toggle_live(self):
-        if self.reader is not None:
-            self.stop_video()
-            self.reset_input()
-            self.device_state.setText("●  未连接")
-            self.statusBar().showMessage("已断开相机。")
-            return
-
-        url, ok = W.QInputDialog.getText(
-            self, "连接 FOTRIC 628C", "输入设备实际使用的完整 RTSP 地址：",
-            W.QLineEdit.PasswordEchoOnEdit
-        )
-        if not ok:
-            return
-        if not url.strip().lower().startswith("rtsp://"):
-            W.QMessageBox.warning(self, "地址无效", "请输入完整的 rtsp:// 视频流地址。")
-            return
-
-        self.reset_input()
-        self.source_name = "FOTRIC 628C 实时热像"
-        self.reader = VideoReader(url.strip())
-        self.reader.start()
-        self.live_action.setText("断开相机")
-        self.device_state.setText("●  连接中")
-        self.statusBar().showMessage("正在等待相机首帧……")
-        self.timer.start()
-
-    def update_video(self):
-        reader = self.reader
-        if reader is None:
-            return
-        if reader.error or not reader.is_alive():
-            message = reader.error or "取流已结束。"
-            self.stop_video()
-            self.reset_input()
-            self.device_state.setText("●  未连接")
-            self.statusBar().showMessage(message)
-            return
-
-        frame = reader.take_frame()
-        if frame is None:
-            return
-        if self.frame is not None and self.frame.shape != frame.shape:
-            self.roi = None
-        self.frame = frame
-        self.gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        self.device_state.setText("●  已连接")
-        self.roi_button.setEnabled(True)
-        self.render_result()
-
-    def stop_video(self):
-        self.timer.stop()
-        if self.reader is not None:
-            self.reader.stop_event.set()
-            self.reader = None
-        self.live_action.setText("连接相机")
+            folder.mkdir(parents=True, exist_ok=True)
+            if not G.QDesktopServices.openUrl(C.QUrl.fromLocalFile(str(folder.resolve()))):
+                self.statusBar().showMessage(f"无法打开目录：{folder.resolve()}")
+        except OSError as exc:
+            self.statusBar().showMessage(str(exc))
 
     def closeEvent(self, event):
-        self.stop_video()
-        super().closeEvent(event)
+        self.timer.stop()
+        self.port_timer.stop()
+        self.stop_camera()
+        self.link.close()
+        try:
+            self.record.finish("电脑程序关闭")
+        except OSError as exc:
+            self.statusBar().showMessage(str(exc))
+        finally:
+            super().closeEvent(event)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="CFRP 感应加热热像与温度记录")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--rtsp", help="打开指定的相机视频地址")
+    source.add_argument("--radiometric-dir", type=Path, help="监看上游输出的摄氏温度矩阵目录")
+    parser.add_argument("--data-dir", type=Path, default=HERE / "data")
+    args = parser.parse_args()
+    W.QApplication.setAttribute(C.Qt.AA_EnableHighDpiScaling)
+    app = W.QApplication(sys.argv[:1])
+    ui.setup_app(app)
+    window = FotricWindow(args.data_dir)
+    if args.rtsp or args.radiometric_dir:
+        window.start_camera(url=args.rtsp, folder=args.radiometric_dir)
+    window.show()
+    return app.exec_()
 
 
 if __name__ == "__main__":
-    W.QApplication.setAttribute(QtCore.Qt.AA_EnableHighDpiScaling)
-    app = W.QApplication(sys.argv)
-    app.setStyleSheet(ui.STYLE)
-    window = FotricWindow()
-    window.show()
-    sys.exit(app.exec_())
+    sys.exit(main())

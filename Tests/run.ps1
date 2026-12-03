@@ -92,14 +92,18 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Disconnected CT measurement test compilation failed' }
     & ./tmp/test_measurement_disconnected.exe
     if ($LASTEXITCODE -ne 0) { throw 'Disconnected CT measurement tests failed' }
-    & gcc @flags @includeArgs Tests/test_workpiece.c Core/Src/ih_workpiece.c Core/Src/ih_uart.c -o tmp/test_workpiece.exe
+    & gcc @flags @includeArgs '-DIH_WORKPIECE_UART_ENABLED=0' Tests/test_workpiece.c Core/Src/ih_workpiece.c Core/Src/ih_uart.c -o tmp/test_workpiece.exe
     if ($LASTEXITCODE -ne 0) { throw 'Workpiece UART test compilation failed' }
     & ./tmp/test_workpiece.exe
     if ($LASTEXITCODE -ne 0) { throw 'Workpiece UART tests failed' }
-    & gcc @flags @includeArgs '-DIH_WORKPIECE_UART_ENABLED=1' Tests/test_workpiece.c Core/Src/ih_workpiece.c Core/Src/ih_uart.c -o tmp/test_workpiece_enabled.exe
+    & gcc @flags @includeArgs Tests/test_workpiece.c Core/Src/ih_workpiece.c Core/Src/ih_uart.c -o tmp/test_workpiece_enabled.exe
     if ($LASTEXITCODE -ne 0) { throw 'Enabled workpiece UART test compilation failed' }
     & ./tmp/test_workpiece_enabled.exe
     if ($LASTEXITCODE -ne 0) { throw 'Enabled workpiece UART tests failed' }
+    & gcc @flags @includeArgs Tests/test_vision.c Core/Src/ih_vision.c Core/Src/ih_workpiece.c Core/Src/ih_uart.c Core/Src/ih_program.c -o tmp/test_vision.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Vision protocol test compilation failed' }
+    & ./tmp/test_vision.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Vision protocol tests failed' }
     & python Tests/prepare_adc_config_test.py
     if ($LASTEXITCODE -ne 0) { throw 'ADC test source preparation failed' }
     & gcc @flags @includeArgs -O2 Tests/test_adc_config.c '-Wl,--image-base,0x400000' -o tmp/test_adc_config.exe
