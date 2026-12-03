@@ -10,6 +10,17 @@ extern ADC_HandleTypeDef hadc1, hadc2;
 static uint32_t dma_buffer[IH_ADC_BUF_SIZE];
 static volatile uint64_t current_sum2, voltage_sum2;
 static volatile int64_t product_sum, current_sum, voltage_sum;
+#if IH_SAMPLE_REL_DELAY_NS != 0U
+/* 1.7 samples/us, Q8 fractional delay. At 2400 ns this is about 4.08
+ * samples. Work only on foreground-owned contiguous snapshots: the full-rate
+ * DMA ISR has insufficient budget for an additional per-sample pipeline. */
+#define DELAY_Q8 ((IH_SAMPLE_REL_DELAY_NS * 4352U + 5000U) / 10000U)
+#define DELAY_WHOLE (DELAY_Q8 / 256U)
+#define DELAY_FRACTION (DELAY_Q8 % 256U)
+static float aligned_power_sum;
+static uint32_t aligned_count, aligned_since;
+static uint8_t aligned_seen;
+#endif
 static volatile uint8_t sample_clipped;
 static volatile uint32_t sample_count, last_adc_tick;
 static volatile uint32_t peak_counts;
@@ -24,20 +35,34 @@ static uint32_t bus_min, bus_max;
 /* Foreground owns a READY snapshot until it has finished the fit. DMA only
  * copies one block per request, never performs trigonometry in the ISR. */
 static uint32_t phase_pairs[IH_PHASE_SAMPLES];
+static uint32_t phase_clock[IH_PHASE_CLOCK_WORDS];
 static volatile uint8_t phase_capture;
 static volatile uint32_t injection_epoch, phase_tick;
 static uint32_t callback_epoch, phase_frequency100, phase_result_tick;
 static uint8_t phase_seen, phase_good;
+static uint8_t callback_injected_busy;
+static uint32_t phase_fit_reject;
+static uint8_t phase_diagnostics_frozen;
+/* Paired ADC words: current in bits 0..11, voltage in bits 16..27.
+ * Copy while the fit owns phase_pairs; DMA may capture the next window after. */
+volatile uint32_t dbg_phase_pairs[IH_PHASE_SAMPLES];
+volatile uint32_t dbg_phase_clock[IH_PHASE_CLOCK_WORDS];
+volatile uint32_t dbg_phase_pairs_sequence;
 volatile float dbg_i_adc_v, dbg_i_a, dbg_v_adc_v, dbg_v_res_v;
 volatile float dbg_bus_v, dbg_i_rms_a, dbg_v_rms_v;
 volatile float dbg_bus_adc_v;
 volatile float dbg_i_mean_adc_v, dbg_i_ac_rms_adc_v;
 volatile uint32_t dbg_current_valid;
 volatile float dbg_power_w, dbg_apparent_va, dbg_power_factor;
+volatile float dbg_power_compensated_w, dbg_phase_compensated_deg, dbg_phase_compensation_deg;
+volatile uint32_t dbg_power_compensated_valid;
+volatile float dbg_fundamental_raw_w;
 volatile uint32_t dbg_power_valid, dbg_adc_clipped;
 volatile float dbg_phase_deg, dbg_phase_quality_i, dbg_phase_quality_v;
 volatile float dbg_fundamental_power_w;
 volatile uint32_t dbg_phase_valid, dbg_phase_samples;
+volatile uint32_t dbg_phase_reject;
+volatile float dbg_phase_rms_i_adc_v, dbg_phase_rms_v_adc_v;
 volatile uint32_t dbg_bus_raw, dbg_bus_samples, dbg_bus_valid, dbg_adc_valid;
 volatile uint32_t dbg_adc_error_count, dbg_adc1_error_bits, dbg_adc2_error_bits;
 volatile uint32_t dbg_temp1_raw, dbg_temp2_raw, dbg_temp_valid;
@@ -126,14 +151,23 @@ static void ProcessBlock(uint32_t start, uint32_t length)
   int32_t sum_iv = 0, dc_i = 0, dc_v = 0;
   uint8_t clipped = 0U;
   int32_t di, dv;
+  uint8_t injected_busy=bus_pending &&
+    (!__HAL_ADC_GET_FLAG(&hadc1,ADC_FLAG_JEOS) || !__HAL_ADC_GET_FLAG(&hadc2,ADC_FLAG_JEOS));
   const int32_t bias_i = (int32_t)(IH_CURRENT_BIAS_V / IH_ADC_VREF_V * 4095.0f + 0.5f);
   const int32_t bias_v = (int32_t)(IH_RESONANT_BIAS_V / IH_ADC_VREF_V * 4095.0f + 0.5f);
   /* A regular block spanning an injected pause has a nonuniform time grid.
    * Discard it for phase; broadband power/protection statistics still run. */
   if (phase_capture == 1U || phase_capture == 2U) {
-    if (bus_pending || callback_epoch != injection_epoch) phase_capture = 1U;
+    /* bus_pending also means "finished but not read by foreground". Only the
+     * hardware busy interval disrupts sampling. Reject its first resume block
+     * too; it may still contain samples from before the pause. */
+    if (injected_busy || callback_injected_busy || callback_epoch != injection_epoch) phase_capture = 1U;
     else {
       uint32_t offset = phase_capture == 2U ? length : 0U;
+      if (phase_capture == 2U) {
+        Measurement_ReadPhaseClock(phase_clock);
+        phase_clock[6]=(start+length)%IH_ADC_BUF_SIZE;
+      }
       for (i=0U; i<length; ++i) phase_pairs[offset+i] = dma_buffer[start+i];
       if (phase_capture == 2U) {
         phase_tick = HAL_GetTick();
@@ -143,6 +177,7 @@ static void ProcessBlock(uint32_t start, uint32_t length)
     }
   }
   callback_epoch = injection_epoch;
+  callback_injected_busy = injected_busy;
   for (i = start; i < start + length; ++i) {
     raw = dma_buffer[i];
     curr = raw & 0xFFFU; volt = (raw >> 16) & 0xFFFU;
@@ -194,8 +229,54 @@ void Measurement_SetFrequency(uint32_t frequency100)
   __set_PRIMASK(mask);
 }
 
+void Measurement_SetPhaseDiagnosticsFrozen(uint8_t frozen)
+{ phase_diagnostics_frozen=frozen; }
+
+#if IH_SAMPLE_REL_DELAY_NS != 0U
+static void AlignedPower(uint32_t now,uint32_t captured)
+{
+  uint32_t j;
+  float si=0,sv=0,siv=0,weight_sum=0,power;
+  float s=0,c=1,step_s=sinf(6.28318530718f/(float)(IH_PHASE_SAMPLES-1U));
+  float step_c=cosf(6.28318530718f/(float)(IH_PHASE_SAMPLES-1U));
+  float k=IH_ADC_VREF_V/4095.0f;
+  /* The caller only passes a valid phase fit, which has already checked the
+   * entire window for clipping, weak signals and fit quality. */
+  for (j=0U;j<IH_PHASE_SAMPLES;++j) {
+    float next_s=s*step_c+c*step_s;
+    if (j>DELAY_WHOLE) {
+      uint32_t ri=((256U-DELAY_FRACTION)*(phase_pairs[j-DELAY_WHOLE]&4095U)+
+                   DELAY_FRACTION*(phase_pairs[j-DELAY_WHOLE-1U]&4095U)+128U)/256U;
+      float i=(float)ri-2048.0f, v=(float)((phase_pairs[j]>>16)&4095U)-2048.0f;
+      float w=0.5f*(1.0f-c);
+      if (w<0) w=0;
+      si+=w*i; sv+=w*v; siv+=w*i*v; weight_sum+=w;
+    }
+    c=c*step_c-s*step_s; s=next_s;
+  }
+  /* Hann weighting suppresses double-frequency ripple in a short window;
+   * each channel's weighted DC mean is removed independently. Aggregate
+   * adjacent windows for >=5 ms (20 ms at the present 10 ms task cadence),
+   * without altering the immediate raw over-power path.
+   * A previous run or long capture gap must never enter a fresh average. */
+  if (!aligned_count || (uint32_t)(now-aligned_since)>=IH_POWER_STALE_MS) {
+    aligned_count=0U; aligned_power_sum=0;
+    aligned_since=now;
+  }
+  power=(siv/weight_sum-(si/weight_sum)*(sv/weight_sum))*k*k/
+         IH_CURRENT_SCALE/IH_RESONANT_SCALE*IH_POWER_POLARITY;
+  aligned_power_sum+=power; ++aligned_count;
+  if (!aligned_seen || (uint32_t)(now-aligned_since)>=5U) {
+    measured.compensated_power_w=aligned_power_sum/(float)aligned_count;
+    measured.compensated_power_tick=captured; aligned_seen=1U;
+    aligned_count=0U;
+  }
+}
+#endif
+
 static void PhaseTask(uint32_t now)
 {
+  uint32_t reject;
   if (phase_capture == 3U) {
     PhaseResult result;
     uint32_t captured = phase_tick;
@@ -203,18 +284,39 @@ static void PhaseTask(uint32_t now)
     __DMB();
     phase_good = (uint8_t)Phase_Calculate(phase_pairs, IH_PHASE_SAMPLES,
                                         (float)phase_frequency100 * 10.0f, &result);
-    measured.phase_deg = result.degrees;
+#if IH_SAMPLE_REL_DELAY_NS != 0U
+    if (phase_good && measured.power_valid) AlignedPower(now,captured);
+    else { aligned_count=0U; aligned_seen=0U; }
+#endif
+    measured.phase_deg = result.raw_degrees;
+    measured.compensated_phase_deg = result.degrees;
+    dbg_phase_compensation_deg=result.compensation_deg;
+    dbg_fundamental_raw_w=result.raw_fundamental_power_w;
     dbg_phase_quality_i = result.quality_i; dbg_phase_quality_v = result.quality_v;
     dbg_fundamental_power_w = result.fundamental_power_w;
+    dbg_phase_rms_i_adc_v=result.rms_i_adc_v; dbg_phase_rms_v_adc_v=result.rms_v_adc_v;
+    phase_fit_reject=result.reject;
     phase_result_tick = captured; phase_seen = 1U; ++dbg_phase_samples;
     measured.phase_sequence=dbg_phase_samples;
     measured.phase_sample_tick=captured;
     measured.phase_frequency100=phase_frequency100;
+    if (!phase_diagnostics_frozen) {
+      uint32_t i;
+      for (i=0U; i<IH_PHASE_SAMPLES; ++i) dbg_phase_pairs[i]=phase_pairs[i];
+      for (i=0U; i<IH_PHASE_CLOCK_WORDS; ++i) dbg_phase_clock[i]=phase_clock[i];
+      dbg_phase_pairs_sequence=measured.phase_sequence;
+    }
     __DMB();
     phase_capture = 1U;
   }
-  measured.phase_valid = measured.power_valid && phase_seen && phase_good &&
-                        (uint32_t)(now-phase_result_tick) < IH_ADC_STALE_MS;
+  if (!measured.adc_valid) reject=PHASE_ADC_INVALID;
+  else if (!IH_CURRENT_SENSOR_CONNECTED) reject=PHASE_CT_DISABLED;
+  else if (measured.adc_clipped) reject=PHASE_WINDOW_CLIPPED;
+  else if (!phase_seen) reject=PHASE_NO_CAPTURE;
+  else if ((uint32_t)(now-phase_result_tick)>=IH_ADC_STALE_MS) reject=PHASE_STALE;
+  else reject=phase_fit_reject;
+  measured.phase_valid = reject==PHASE_OK && phase_good;
+  dbg_phase_reject=reject;
   dbg_phase_deg = measured.phase_deg; dbg_phase_valid = measured.phase_valid;
 }
 
@@ -243,23 +345,34 @@ void Measurement_Task(void)
     if (ac_i2 < 0.0f) ac_i2 = 0.0f;
     if (ac_v2 < 0.0f) ac_v2 = 0.0f;
     measured.active_power_w = covariance * k * k / IH_CURRENT_SCALE / IH_RESONANT_SCALE * IH_POWER_POLARITY;
+    ++measured.power_sequence; measured.power_sample_tick=power_tick;
     measured.apparent_power_va = sqrtf(ac_i2 * ac_v2) * k * k / IH_CURRENT_SCALE / IH_RESONANT_SCALE;
-    measured.power_factor = measured.apparent_power_va > 0.001f ? measured.active_power_w / measured.apparent_power_va : 0.0f;
-    if (measured.power_factor > 1.0f) measured.power_factor = 1.0f;
-    if (measured.power_factor < -1.0f) measured.power_factor = -1.0f;
     measured.adc_clipped = clipped;
     dbg_i_mean_adc_v = (mean_i + (float)(int32_t)(IH_CURRENT_BIAS_V / k + 0.5f)) * k;
     dbg_i_ac_rms_adc_v = sqrtf(ac_i2) * k;
     measured.current_rms_a = dbg_i_ac_rms_adc_v / IH_CURRENT_SCALE;
     measured.voltage_rms_v = sqrtf(ac_v2) * k / IH_RESONANT_SCALE;
     measured.current_peak_a = (float)peak * IH_ADC_VREF_V / 4095.0f / IH_CURRENT_SCALE;
-    ++measured.power_sequence; measured.power_sample_tick=power_tick;
   }
   measured.adc_valid = adc_seen && !adc_error && (uint32_t)(now - last_adc_tick) < IH_ADC_STALE_MS;
   measured.current_valid = measured.adc_valid && IH_CURRENT_SENSOR_CONNECTED;
   measured.power_valid = measured.current_valid && !measured.adc_clipped;
   PhaseTask(now);
+#if IH_SAMPLE_REL_DELAY_NS != 0U
+  measured.compensated_power_valid=measured.power_valid && measured.phase_valid && aligned_seen &&
+    (uint32_t)(now-measured.compensated_power_tick)<IH_POWER_STALE_MS;
+#else
+  measured.compensated_power_w=measured.active_power_w;
+  measured.compensated_power_tick=measured.power_sample_tick;
+  measured.compensated_power_valid=measured.power_valid;
+#endif
+  measured.power_factor = measured.apparent_power_va > 0.001f ? measured.active_power_w / measured.apparent_power_va : 0.0f;
+  if (measured.power_factor > 1.0f) measured.power_factor = 1.0f;
+  if (measured.power_factor < -1.0f) measured.power_factor = -1.0f;
   dbg_power_w = measured.active_power_w; dbg_apparent_va = measured.apparent_power_va;
+  dbg_power_compensated_w=measured.compensated_power_w;
+  dbg_power_compensated_valid=measured.compensated_power_valid;
+  dbg_phase_compensated_deg=measured.compensated_phase_deg;
   dbg_power_factor = measured.power_factor; dbg_power_valid = measured.power_valid;
   dbg_adc_clipped = measured.adc_clipped;
   dbg_adc_valid = measured.adc_valid;

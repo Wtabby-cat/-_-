@@ -181,8 +181,12 @@ static void request(uint8_t pg,uint8_t id)
 }
 void Measurement_Get(Measurement *m)
 { memset(m,0,sizeof(*m)); m->bus_v=24; m->current_rms_a=2; m->adc_valid=m->bus_valid=1; m->current_valid=(uint8_t)current_connected;
-  m->active_power_w=curve_mode ? (float)((tick-curve_origin)/1000U) : -12.4f; m->power_valid=(uint8_t)current_connected; m->components.adc_valid=1; m->components.adc_v[0]=1.234f;
-  m->phase_valid=(uint8_t)(phase_connected && current_connected); m->phase_deg=-12.3f;
+  m->compensated_power_w=curve_mode ? (float)((tick-curve_origin)/1000U) : -12.4f;
+  m->compensated_power_valid=(uint8_t)current_connected;
+  m->active_power_w=m->compensated_power_w+25.0f; m->power_valid=1U;
+  m->components.adc_valid=1; m->components.adc_v[0]=1.234f;
+  m->phase_valid=(uint8_t)(phase_connected && current_connected); m->phase_deg=35.0f;
+  m->compensated_phase_deg=-12.3f;
   m->components.valid_mask=3; m->components.celsius[0]=32.0f; m->components.celsius[1]=41.0f; }
 IhState App_State(void) { return state; }
 uint32_t App_Faults(void) { return faults; }
@@ -191,7 +195,8 @@ uint32_t App_Frequency100(void) { return 2010; }
 const ProtectionParams *App_Protection(void) { return &params; }
 void App_Stop(void) { ++stop_calls; state=faults ? IH_FAULT : IH_IDLE; History_Stop(); }
 int App_Start(void) { ++start_calls; if(!start_ok) return 0; state=IH_RUNNING; curve_origin=tick; History_Start(tick); return 1; }
-int App_StartSearch(uint32_t lo,uint32_t hi) { assert(lo==1500 && hi==2500); return App_Start(); }
+int App_StartSearch(uint32_t lo,uint32_t hi)
+{ assert(lo==(uint32_t)search_low*100U && hi==(uint32_t)search_high*100U); return App_Start(); }
 TrackState Tracking_State(void) { return state==IH_RUNNING ? TRACK_LOCKED : TRACK_OFF; }
 int Tracking_Locked(void) { return state==IH_RUNNING; }
 TrackError Tracking_Error(void) { return TRACK_SIGNAL; }
@@ -200,17 +205,19 @@ void App_CommunicationFault(void) { faults|=IH_FAULT_COM; state=IH_FAULT; Histor
 int App_SaveProtection(const ProtectionParams *p)
 { assert(Protection_ParamsValid(p)); params=*p; ++saves; return 1; }
 
-static void view(int32_t lo,int32_t hi,int32_t cutoff,int32_t epoch)
+static void view_axes(uint8_t pg,int32_t ylo,int32_t yhi,int32_t lo,int32_t hi,int32_t cutoff,int32_t epoch)
 {
-  int32_t values[]={lo,hi,cutoff,0,1500,(int32_t)History_Generation(),epoch};
+  int32_t values[]={lo,hi,cutoff,ylo,yhi,(int32_t)History_Generation(),epoch};
   const uint8_t fields[]={42,43,44,46,47,48,45};
   unsigned i;
   for(i=0;i<7;++i) {
     uint32_t v=(uint32_t)values[i];
-    uint8_t f[]={0xA5,0x5A,2,3,fields[i],(uint8_t)v,(uint8_t)(v>>8),(uint8_t)(v>>16),(uint8_t)(v>>24),255,255,255};
+    uint8_t f[]={0xA5,0x5A,2,pg,fields[i],(uint8_t)v,(uint8_t)(v>>8),(uint8_t)(v>>16),(uint8_t)(v>>24),255,255,255};
     receive(f,sizeof(f));
   }
 }
+static void view(int32_t lo,int32_t hi,int32_t cutoff,int32_t epoch)
+{ view_axes(3,0,1500,lo,hi,cutoff,epoch); }
 static int curves(void)
 {
   unsigned before;
@@ -235,6 +242,16 @@ static int curves(void)
   before=curve_packets; step(3000); assert(curve_packets==before);
   before=History_Generation(); screen_page=0; request(0,1); step(1500);
   assert(History_Generation()==before+1 && History_LastSecond()<=1 && History_Get(10)==NULL);
+  /* Screen and MCU must agree on the phase axis. Old installed screens remain
+   * usable until their separate HMI project has been downloaded. */
+  screen_page=6; view_axes(6,-100,900,0,60,1,4); step(4000);
+  assert(curve_epoch==4 && curve_ylo==-100 && curve_yhi==900);
+  assert((curve_values[0]&255U)==255U); /* -12.3 degrees lies outside new axis */
+  view_axes(6,-300,300,0,60,1,5); step(4000);
+  assert(curve_epoch==5 && curve_ylo==-300 && curve_yhi==300);
+  assert((curve_values[0]&255U)!=255U);
+  before=curve_packets; view_axes(6,-100,901,0,60,1,6); step(4000);
+  assert(curve_packets==before); /* reject malformed bounds */
   puts("PASS: real history replay after navigation, frozen cutoff, compressed deltas and immediate STOP at 9600 baud");
   return 0;
 }
@@ -274,7 +291,7 @@ int main(int argc,char **argv)
   reply_get=1; search_low=25; search_high=15;
   request(4,5); step(1500);
   assert((unsigned)start_calls==before && last_message==HMI_MSG_SEARCH_INVALID);
-  search_low=15; search_high=25;
+  search_low=15; search_high=40;
   request(4,5); step(1500); assert((unsigned)start_calls==before+1 && state==IH_RUNNING);
   request(4,2); step(100);
   /* Profile reads form one atomic transaction; invalid data cannot change the

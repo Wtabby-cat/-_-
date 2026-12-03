@@ -37,6 +37,16 @@ rt = Runtime(pages, g)
 # Exercise emitted keypad events and compare their limits with the MCU.
 limit_config=(root/'Core/Inc/ih_config.h').read_text('utf8')
 keyrt=Runtime(pages,g)
+keyrt.enter(4)
+assert (keyrt.g['flo'],keyrt.g['fhi'])==(15,40)
+assert keyrt.get('bfhi.txt')=='40'
+for keys,upper in [(('k7','k4'),25),(('k3','k9'),40)]:
+    keyrt.click('bfhi')
+    for key in keys: keyrt.click(key)
+    keyrt.click('bOK')
+    assert keyrt.pid==4 and keyrt.g['fhi']==upper and keyrt.get('bfhi.txt')==str(upper)
+    keyrt.click('bLock')
+    assert keyrt.g['cmd']==5 and keyrt.g['fhi']==upper
 for var,lo,define in (
     ('ov',2,'IH_LIMIT_OV_MAX_V'),('uv',1,'IH_LIMIT_UV_MAX_V'),
     ('oc',1,'IH_LIMIT_OC_PEAK_MAX_A'),('ot1',1,'IH_LIMIT_OT_MAX_C'),
@@ -281,19 +291,24 @@ for pid in (0,4,6):
         rt.execute(['click bInput,0']); assert text(dest)==label
 rt.g.update(run=0,trackState=0,locked=0)
 rt.g.update(run=0); rt.enter(6)
+meta=metadata()
+assert (meta[46],meta[47])==(-100,900)
+assert y_labels()==['-10','40','90']
 submit(1,0,phase10=0)
 assert text('tAngle')=='--' and text('tInfo')=='启动后显示相位'
 rt.g.update(run=1)
-for phase, expected in ((0,'0.0'),(123,'12.3'),(-123,'-12.3'),(1700,'170.0'),(-1700,'-170.0')):
+for phase, expected in ((0,'0.0'),(123,'12.3'),(-100,'-10.0'),(-101,'-10.1'),
+                        (490,'49.0'),(900,'90.0'),(901,'90.1'),(-123,'-12.3'),
+                        (1700,'170.0'),(-1700,'-170.0')):
     submit(2,64,phase10=phase)
     assert text('tAngle')==expected
     assert text('tLocked')=='未锁定'  # measurement does not claim closed-loop lock
-    assert text('tInfo')==('超出±30°曲线范围' if abs(phase)>300 else '电压超前电流为正')
+    assert text('tInfo')==('超出-10°至90°曲线范围' if phase < -100 or phase > 900 else '电压超前电流为正')
 submit(3,0,phase10=123)
 assert text('tAngle')=='--' and text('tInfo')=='等待有效相位'
 # Phase replay preserves gaps instead of connecting across invalid samples.
 rt.g.update(plotPage=6,plotEpoch=rt.g['curveEpoch'],plotRun=rt.g['runId'],
-            plotYLo=-300,plotYHi=300,plotReset=1,plotStart=0,plotCount=4)
+            plotYLo=-100,plotYHi=900,plotReset=1,plotStart=0,plotCount=4)
 for i,h in enumerate((100,255,70,80)):
     rt.g[f'cv{i}']=((0 if i==0 else 1)<<24)|h|(255<<8)|(255<<16)
 rt.drawing.clear(); rt.execute(['click bCurve,0'])

@@ -117,8 +117,8 @@ def install(pages,g,windows,rgb,draw,blue,green,teal):
         if p.pid==6:
             refresh += ['tInfo.txt="启动后显示相位"','if(run==1)','{',
                         'tInfo.txt="等待有效相位"','fieldOK=dataFlags&64','if(fieldOK>0)','{',
-                        'tInfo.txt="电压超前电流为正"','tmp=0-300','if(phase10<tmp||phase10>300)','{',
-                        'tInfo.txt="超出±30°曲线范围"','}','}','}']
+                        'tInfo.txt="电压超前电流为正"','tmp=0-100','if(phase10<tmp||phase10>900)','{',
+                        'tInfo.txt="超出-10°至90°曲线范围"','}','}','}']
         if p.pid==5:
             refresh+=alarmtext('alarmCode','tAlarm','无')
             refresh+=['tAlarm.pco='+str(rgb(green)),'if(alarmCode>0)','{','tAlarm.pco=63488','}']

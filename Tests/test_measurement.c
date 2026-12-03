@@ -14,6 +14,12 @@
 #include "../Core/Src/ih_measurement.c"
 ADC_HandleTypeDef hadc1, hadc2;
 static uint32_t tick;
+void Measurement_ReadPhaseClock(uint32_t clock[IH_PHASE_CLOCK_WORDS])
+{
+  unsigned j;
+  for(j=0;j<IH_PHASE_CLOCK_WORDS;++j) clock[j]=tick*10U+j;
+  clock[0]=1U;
+}
 uint32_t HAL_GetTick(void) { return tick; }
 void Error_Handler(void) { abort(); }
 HAL_StatusTypeDef HAL_ADCEx_InjectedConfigChannel(ADC_HandleTypeDef *a, const ADC_InjectionConfTypeDef *c)
@@ -126,6 +132,30 @@ int main(void)
     assert(fabsf(m.phase_deg+155)<0.15f); /* not abs(), not acos(PF) */
     m=acquire_sine(25,1800,2200,0,2);
     assert(!m.phase_valid); /* weak AC, even though ADC/current are valid */
+    {
+      uint32_t saved_pairs[IH_PHASE_SAMPLES], saved_sequence=dbg_phase_pairs_sequence;
+      uint32_t saved_clock[IH_PHASE_CLOCK_WORDS];
+      assert(saved_sequence==m.phase_sequence);
+      for(j=0;j<IH_PHASE_SAMPLES;++j) {
+        assert(dbg_phase_pairs[j]==phase_pairs[j]);
+        saved_pairs[j]=dbg_phase_pairs[j];
+      }
+      for(j=0;j<IH_PHASE_CLOCK_WORDS;++j) {
+        assert(dbg_phase_clock[j]==phase_clock[j]);
+        saved_clock[j]=dbg_phase_clock[j];
+      }
+      assert(dbg_phase_clock[0]==1U && dbg_phase_clock[6]==0U);
+      Measurement_SetPhaseDiagnosticsFrozen(1U);
+      m=acquire_sine(25,1800,2200,0,200);
+      assert(dbg_phase_pairs_sequence==saved_sequence && m.phase_sequence!=saved_sequence);
+      for(j=0;j<IH_PHASE_SAMPLES;++j) assert(dbg_phase_pairs[j]==saved_pairs[j]);
+      for(j=0;j<IH_PHASE_CLOCK_WORDS;++j) assert(dbg_phase_clock[j]==saved_clock[j]);
+      Measurement_SetPhaseDiagnosticsFrozen(0U);
+      m=acquire_sine(25,1800,2200,0,200);
+      assert(dbg_phase_pairs_sequence==m.phase_sequence && dbg_phase_pairs_sequence!=saved_sequence);
+      for(j=0;j<IH_PHASE_SAMPLES;++j) assert(dbg_phase_pairs[j]==phase_pairs[j]);
+      for(j=0;j<IH_PHASE_CLOCK_WORDS;++j) assert(dbg_phase_clock[j]==phase_clock[j]);
+    }
     m=acquire_sine(25,200,2200,0,200); assert(!m.phase_valid && m.adc_clipped);
     m=acquire_sine(25,1800,2200,0,200);
     assert(m.phase_valid==IH_CURRENT_SENSOR_CONNECTED);
@@ -137,10 +167,13 @@ int main(void)
     tick+=IH_ADC_STALE_MS; Measurement_Task(); Measurement_Get(&m);
     assert(!m.phase_valid);
     m=acquire(0,1800,2200); assert(!m.phase_valid); /* wrong frequency */
-    /* Preserve baseline capture scheduling while comparing hardware OCP. */
+    /* Both JEOS flags are set. Regular ADC samples are continuous again
+     * even if the foreground hasn't collected the injected result. */
     phase_capture=1; callback_epoch=injection_epoch; bus_pending=1;
     regs1.ISR=regs2.ISR=ADC_FLAG_JEOS;
-    m=acquire_sine(25,1800,2200,0,200); assert(phase_capture==1);
+    j=dbg_phase_samples;
+    m=acquire_sine(25,1800,2200,0,200);
+    assert(dbg_phase_samples==j+1U && m.phase_valid==IH_CURRENT_SENSOR_CONNECTED);
     bus_pending=0;
     m=acquire_sine(25,1800,2200,0,200);
     assert(m.phase_valid==IH_CURRENT_SENSOR_CONNECTED);
@@ -149,6 +182,7 @@ int main(void)
     phase_capture=1; callback_epoch=injection_epoch; bus_pending=1;
     m=acquire_sine(25,1800,2200,0,200); assert(phase_capture==1);
     bus_pending=0;
+    HAL_ADC_ConvCpltCallback(&hadc1); assert(phase_capture==1); /* first resumed half may straddle pause */
     HAL_ADC_ConvHalfCpltCallback(&hadc1); assert(phase_capture==2);
     ++injection_epoch;
     HAL_ADC_ConvCpltCallback(&hadc1); assert(phase_capture==1);

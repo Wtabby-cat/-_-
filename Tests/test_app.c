@@ -37,13 +37,18 @@ static unsigned relay_closes;
 #define EXPECT_OCP_CODE(peak) IH_DAC_CODE(IH_HW_OCP_V)
 static int freeze_bus_tick;
 static int phase_enabled=1;
+static uint32_t invalid_phase_at100=4001U;
+static uint8_t phase_diagnostics_frozen;
 static int force_power;
 static float forced_power;
+static float load_ohm=2.0f, tank_cap_f=0.66e-6f;
+static float phase_noise_deg;
 static Measurement sample;
 volatile float dbg_i_mean_adc_v=IH_CURRENT_BIAS_V;
 volatile uint32_t dbg_phase_reject,dbg_phase_samples;
 volatile float dbg_phase_quality_i,dbg_phase_quality_v;
 volatile float dbg_phase_rms_i_adc_v,dbg_phase_rms_v_adc_v;
+volatile float dbg_fundamental_power_w;
 static ProtectionParams saved={28,18,10,85,90,150};
 static void hardware_barrier(void)
 {
@@ -62,17 +67,24 @@ int Hmi_LinkHealthy(void) { return link_ok; }
 void Measurement_Init(void) { }
 void Measurement_Task(void) {
   float sine=sinf((float)dbg_pwm_phase10*0.001745329252f/2.0f);
-  float detuning=((float)Pwm_Frequency100()-2000.0f)/200.0f;
-  sample.active_power_w=force_power ? forced_power : dbg_pwm_en ? 300.0f*sine*sine/(1.0f+detuning*detuning) : 0;
+  /* Series RLC fundamental model, independent of the control law:
+   * L=92 uH, C=0.66 uF, R=2 ohm. */
+  float omega=6.2831853f*(float)Pwm_Frequency100()*10.0f;
+  float detuning=omega>0.0f ? (omega*92e-6f-1.0f/(omega*tank_cap_f))/load_ohm : 0.0f;
+  float fundamental=0.9003163f*sample.bus_v*sine;
+  sample.active_power_w=force_power ? forced_power : dbg_pwm_en ? fundamental*fundamental/(load_ohm*(1.0f+detuning*detuning)) : 0;
   sample.power_valid=sample.adc_valid && !sample.adc_clipped;
   ++sample.power_sequence; sample.power_sample_tick=tick;
   sample.phase_frequency100=Pwm_Frequency100(); sample.phase_sample_tick=tick;
-  ++sample.phase_sequence; sample.phase_valid=(uint8_t)phase_enabled;
-  sample.phase_deg=10.0f+((float)Pwm_Frequency100()-2000.0f)*0.1f;
+  ++sample.phase_sequence;
+  sample.phase_valid=phase_enabled && sample.phase_frequency100<invalid_phase_at100;
+  sample.phase_deg=atan2f(detuning,1.0f)*57.29578f;
+  if (tick%130U<10U) sample.phase_deg-=phase_noise_deg;
 }
 void Measurement_SetFrequency(uint32_t f) { assert(f>=1100 && f<=4000); }
 void Measurement_BusTask(void) { }
 void Measurement_Get(Measurement *m) { *m=sample; }
+void Measurement_SetPhaseDiagnosticsFrozen(uint8_t frozen) { phase_diagnostics_frozen=frozen; }
 int Settings_Load(ProtectionParams *p) { if(!load_ok) return 0; *p=saved; return 1; }
 int Settings_Save(const ProtectionParams *p) { if(!save_ok) return 0; saved=*p; return 1; }
 uint32_t HAL_COMP_GetOutputLevel(const COMP_HandleTypeDef *c)
@@ -116,7 +128,7 @@ static void step(unsigned ms)
 static void start_and_wait(void)
 { uint32_t generation=History_Generation(),wait; assert(App_Start());
   assert(History_Recording() && History_Generation()==generation+1U);
-  for(wait=0;wait<8000 && (!Tracking_Locked() || dbg_pwm_softstart || App_State()!=IH_RUNNING);++wait) step(1);
+  for(wait=0;wait<30000 && (!Tracking_Locked() || dbg_pwm_softstart || App_State()!=IH_RUNNING);++wait) step(1);
   assert(App_State()==IH_RUNNING && Tracking_Locked() && !dbg_pwm_softstart);
   assert(dbg_pwm_phase10>=IH_POWER_MIN_PHASE10 && dbg_pwm_phase10<=IH_POWER_MAX_PHASE10); }
 static void reset(void)
@@ -124,6 +136,7 @@ static void reset(void)
 int main(int argc, char **argv)
 {
   ProtectionParams changed={27,17,9,80,85,140};
+  int wide_profile=argc>1 && strcmp(argv[1],"power_profile_wide")==0;
   hhrtim1.Instance=&fake_hrtim;
   fake_rcc.APB2ENR=RCC_APB2ENR_HRTIM1EN;
   fake_hrtim.sTimerxRegs[HRTIM_TIMERINDEX_TIMER_A].PERxR=33830;
@@ -134,7 +147,81 @@ int main(int argc, char **argv)
   sample.bus_valid=sample.adc_valid=sample.power_valid=1; sample.bus_v=0; sample.current_peak_a=1; link_ok=0;
   if (argc>1 && strcmp(argv[1],"boot_saved")==0) load_ok=1;
   if(argc>1 && strcmp(argv[1],"relay_wrap")==0) tick=0xFFFFFFF0U;
+  if(argc>1 && strcmp(argv[1],"power_profile")==0) tick=0xffff8000U;
   App_Init(); hardware_barrier();
+  if (argc>1 && (strcmp(argv[1],"low_bus_start")==0 || strcmp(argv[1],"low_bus_acquire")==0)) {
+    ProtectionParams limits={35,1,10,85,90,150};
+    unsigned elapsed; uint32_t previous=4000; int locked_once=0;
+    assert(IH_LOW_BUS_STARTUP);
+    load_ohm=3.25715f; tank_cap_f=0.585895e-6f;
+    phase_noise_deg=4.5f;
+    if(strcmp(argv[1],"low_bus_acquire")==0) load_ohm=20.0f;
+    link_ok=1; sample.bus_v=28; invalid_phase_at100=3001U; step(50);
+    assert(App_SaveProtection(&limits) && App_StartSearch(1500,4000));
+    while(!dbg_pwm_en) step(1);
+    assert(dbg_start_probe100==4000);
+    if(strcmp(argv[1],"low_bus_acquire")==0) {
+      invalid_phase_at100=4001U; step(2300);
+      assert(!App_Faults() && Tracking_State()==TRACK_ACQUIRE && Pwm_Frequency100()>3000);
+      App_Stop(); puts("PASS: first qualified sample below upper bound permits upward fine acquisition");
+      return 0;
+    }
+    for(elapsed=1;elapsed<=240000;++elapsed) {
+      float expected=IH_PROGRAM_DEFAULT_POWER_LIMIT_W;
+      uint32_t f=Pwm_Frequency100();
+      if(f>3000 && !dbg_pwm_softstart) {
+        assert(f<=previous && previous-f<=10U && dbg_pwm_phase10==200U);
+        previous=f;
+      }
+      sample.bus_v=elapsed%60000<30000 ? 25 : 30;
+      step(1);
+      if(App_Faults()) fprintf(stderr,"low-bus t=%u fault=%u track=%u f=%u phase=%f target=%f\n",elapsed,App_Faults(),Tracking_Error(),f,sample.phase_deg,dbg_track_target_deg);
+      assert(!App_Faults() && dbg_pwm_en);
+      locked_once |= Tracking_Locked();
+      if(locked_once && tick==sample.phase_sample_tick)
+        assert(sample.phase_deg-(90.0f-.05f*dbg_pwm_phase10)>.0018f*Pwm_Frequency100());
+      if(elapsed%60000==59000) {
+        assert(Tracking_Locked() && fabsf(sample.active_power_w-expected)<1.5f);
+        printf("Low-bus model: target %.0f, measured %.2f W, lag %.2f, shift %.1f\n",expected,sample.active_power_w,sample.phase_deg,.1f*dbg_pwm_phase10);
+      }
+    }
+    App_Stop(); assert(!dbg_pwm_en);
+    assert(App_StartSearch(1500,4000)); step(1200); App_Stop(); step(1500);
+    assert(!dbg_pwm_en && App_State()==IH_IDLE);
+    puts("PASS: 40-kHz upper-bound startup, low-amplitude descent, qualified acquisition, angle margin and 50 W default ceiling");
+    return 0;
+  }
+  if (argc>1 && strcmp(argv[1],"bench_debug")==0) {
+    ProtectionParams bench={35,1,10,85,90,150};
+    HeatProgram programme=*Program_Get();
+    assert(App_SaveProtection(&bench)); link_ok=1;
+    sample.bus_v=28; step(300);
+    programme.power_limit_w=150; assert(Program_Apply(&programme));
+    dbg_bench_request=0x53544152U; step(1);
+    assert(dbg_bench_result==2 && !dbg_pwm_en && !dbg_bench_active);
+    programme.power_limit_w=IH_PROGRAM_DEFAULT_POWER_LIMIT_W; assert(Program_Apply(&programme));
+    dbg_bench_request=0x53544152U; step(1);
+    assert(dbg_bench_result==1 && dbg_bench_active && !dbg_bench_request);
+    step(1000); assert(dbg_pwm_en && !App_Faults());
+    dbg_bench_request=0x4B454550U; step(1);
+    step(9998); assert(dbg_pwm_en);
+    step(2); assert(!dbg_pwm_en && !dbg_bench_active && dbg_bench_result==3);
+    sample.bus_v=31; step(20); dbg_bench_request=0x53544152U; step(1);
+    assert(dbg_bench_result==2 && !dbg_pwm_en);
+    sample.bus_v=28; step(20); link_ok=0;
+    dbg_bench_request=0x53544152U; step(1);
+    assert(dbg_bench_result==2 && !dbg_pwm_en);
+    link_ok=1; dbg_bench_request=0x53544152U; step(1);
+    step(1000); force_power=1; forced_power=-3; step(120);
+    assert(Power_Error()==POWER_REVERSE && !dbg_pwm_en && phase_diagnostics_frozen);
+    assert(dbg_trip_power_w==-3 && dbg_trip_pwm_freq100>0);
+    dbg_bench_request=0x53544152U; step(1);
+    assert(dbg_bench_result==2 && !dbg_pwm_en && App_Faults());
+    dbg_bench_request=0x53544F50U; step(1);
+    assert(!dbg_bench_active && App_Faults());
+    puts("PASS: bench mailbox normal interlocks, lost-host stop and reverse-power evidence");
+    return 0;
+  }
   assert(dac_zc_code==IH_DAC_CODE(IH_ZC_THRESHOLD_V));
   assert(dac_ov_code==3799 && dac_oc_code==3554);
   if (load_ok) {
@@ -146,6 +233,89 @@ int main(int argc, char **argv)
   }
   assert(dac_oc_code==IH_DAC_CODE(IH_HW_OCP_V));
   assert(!History_Recording() && !History_HasData());
+  if(argc>1 && strcmp(argv[1],"bench_range")==0) {
+    ProtectionParams limits={35,18,10,85,90,150};
+    uint32_t elapsed;
+    /* Equivalent load fitting the single bench point (25 kHz, 60 deg,
+     * 28.10 V, 47.75 deg, about 22.2 W), not measured component values. */
+    load_ohm=3.25715f; tank_cap_f=0.585895e-6f;
+    link_ok=1; sample.bus_v=28.1f; step(50);
+    assert(App_SaveProtection(&limits) && App_StartSearch(1500,2500));
+    step(800);
+    assert(App_Faults()==IH_FAULT_TRACK && Tracking_Error()==TRACK_RANGE);
+    assert(dbg_trip_pwm_freq100==2500 && dbg_trip_phase10==600);
+    assert(dbg_start_lo100==1500 && dbg_start_hi100==2500);
+    assert(fabsf(dbg_track_phase_deg-47.75f)<0.1f && fabsf(dbg_track_target_deg-72.5f)<0.1f);
+    /* A missing phase at the chosen upper bound must not cause a false lock. */
+    reset(); invalid_phase_at100=4000U;
+    assert(App_StartSearch(1500,4000)); step(1500);
+    assert(App_Faults()==IH_FAULT_TRACK && Tracking_Error()==TRACK_SIGNAL);
+    assert(dbg_start_probe100==4000 && dbg_trip_pwm_freq100==4000 && !dbg_pwm_en);
+    assert(phase_diagnostics_frozen);
+    reset(); invalid_phase_at100=4001U; assert(App_StartSearch(1500,4000));
+    while(!dbg_pwm_en && tick-start_tick<100U) step(1);
+    assert(dbg_pwm_en && dbg_start_probe100==4000 && !phase_diagnostics_frozen);
+    for(elapsed=1;elapsed<=240000U;++elapsed) {
+      assert(dbg_start_lo100==1500 && dbg_start_hi100==4000);
+      step(1);
+      if(App_Faults()) fprintf(stderr,"t=%u fault=%u track=%u lag=%.2f target=%.2f freq=%u\n",
+          elapsed,App_Faults(),Tracking_Error(),dbg_track_phase_deg,dbg_track_target_deg,Pwm_Frequency100());
+      assert(App_State()==IH_RUNNING && !App_Faults());
+      if(elapsed%60000U==59000U) {
+        float requested=IH_PROGRAM_DEFAULT_POWER_LIMIT_W;
+        printf("Bench model t=%u ms: target=%.0f W measured=%.2f W\n",elapsed,requested,sample.active_power_w);
+        assert(Tracking_Locked() && fabsf(sample.active_power_w-requested)<1.5f);
+      }
+    }
+    puts("PASS: 25-kHz field range fault and 15-40 kHz acquisition with the default power ceiling");
+    return 0;
+  }
+  if(wide_profile || (argc>1 && strcmp(argv[1],"power_profile")==0)) {
+    ProtectionParams limits={35,18,10,85,90,150};
+    HeatProgram programme=*Program_Get();
+    uint32_t elapsed, gate_tick;
+    float expected=wide_profile ? 150.0f : 100.0f;
+    int ever_locked=0;
+    float margin,min_margin=180.0f;
+    link_ok=1; sample.bus_v=25; step(50);
+    programme.power_limit_w=(int32_t)expected;
+    assert(Program_Apply(&programme));
+    assert(App_SaveProtection(&limits));
+    assert(wide_profile ? App_StartSearch(1500,4000) : App_Start());
+    while(!dbg_pwm_en && tick-start_tick<100U) step(1);
+    assert(dbg_pwm_en); gate_tick=tick;
+    assert(dbg_start_probe100==4000 && dbg_start_hi100==4000);
+    for(elapsed=1;elapsed<=245000U;++elapsed) {
+      uint32_t within=elapsed%60000U;
+      /* Hold both endpoints and ramp between them. A step from 25 to 30 V
+       * at high power can legitimately cross the power trip in one sample. */
+      sample.bus_v=within<25000U ? 25.0f : within<35000U ? 25.0f+0.0005f*(within-25000U) :
+                   within<50000U ? 30.0f : 30.0f-0.0005f*(within-50000U);
+      step(1);
+      if(App_Faults()) fprintf(stderr,"profile t=%u gate=%u fault=%u power error=%u tracking error=%u power=%.2f\n",
+          (unsigned)elapsed, (unsigned)(tick-gate_tick), (unsigned)App_Faults(),
+          (unsigned)Power_Error(), (unsigned)Tracking_Error(),sample.active_power_w);
+      assert(tick-gate_tick==elapsed && App_State()==IH_RUNNING && App_Faults()==0);
+      assert(Power_TargetW()==expected);
+      ever_locked |= Tracking_Locked();
+      if(ever_locked && tick==sample.phase_sample_tick) {
+        margin=sample.phase_deg-(90.0f-0.05f*(float)dbg_pwm_phase10);
+        if(margin<min_margin) min_margin=margin;
+        assert(margin>0.0018f*(float)Pwm_Frequency100());
+      }
+      if(within==24000U || within==49000U) {
+        printf("t=%lu ms, bus=%.1f V, target=%.2f W, power=%.2f W, shift=%.1f, lag=%.1f, locked=%d\n",
+               (unsigned long)elapsed,sample.bus_v,expected,sample.active_power_w,
+               0.1f*(float)dbg_pwm_phase10,sample.phase_deg,Tracking_Locked());
+        fflush(stdout);
+        assert(Tracking_Locked() && fabsf(sample.active_power_w-expected)<0.02f*expected);
+      }
+    }
+    App_Stop(); step(50); start_and_wait(); assert(Power_TargetW()==expected);
+    printf("PASS: constant %.0f W target across 245 s, 25-30 V, and restart; minimum model edge margin %.2f deg\n",
+           expected,min_margin);
+    return 0;
+  }
   if(argc>1 && strcmp(argv[1],"ov_sources")==0) {
     ProtectionParams limit={25,1,70,85,90,150};
     assert(dbg_ov_limit_v==0);
@@ -204,7 +374,8 @@ int main(int argc, char **argv)
     step(IH_PWM_PRIME_MS-1U); assert(!dbg_pwm_en);
     step(1);
     assert(App_State()==IH_RUNNING && dbg_pwm_en && Tracking_Error()==TRACK_OK);
-    for(wait=0;wait<8000 && !Tracking_Locked() && App_State()==IH_RUNNING;++wait) step(1);
+    assert(dbg_start_probe100==4000); /* 10 V starts at the configured upper bound */
+    for(wait=0;wait<30000 && !Tracking_Locked() && App_State()==IH_RUNNING;++wait) step(1);
     assert(App_State()==IH_RUNNING && Tracking_Locked());
     sample.bus_v=7; step(50); App_Stop(); step(100);
     assert(dbg_relay && relay_closes==1 && !dbg_pwm_en && App_State()==IH_IDLE);
@@ -288,9 +459,11 @@ int main(int argc, char **argv)
   assert(App_Faults()==0U && dbg_pwm_en); /* isolated low sample */
   sample.bus_v=24; step(40);
   assert(App_Faults()==0U && dbg_pwm_en);
-  freeze_bus_tick=1; sample.bus_v=17; step(90);
+  freeze_bus_tick=1; sample.bus_sample_tick=tick; sample.bus_v=17; step(80);
   assert(App_Faults()==0U && dbg_pwm_en); /* a cached result cannot confirm UV */
-  sample.bus_v=24; step(1); freeze_bus_tick=0;
+  /* Resuming with a new bus value must also supply a new acquisition time;
+   * otherwise this UV test can instead reach the independent stale trip. */
+  sample.bus_v=24; sample.bus_sample_tick=tick; step(1); freeze_bus_tick=0;
   sample.bus_v=17; sample.bus_adc_v=17.0f*IH_BUS_SCALE;
   step(IH_UV_CONFIRM_MS+21U);
   assert((App_Faults()&IH_FAULT_UV) && dbg_relay && !dbg_pwm_en);
@@ -340,6 +513,8 @@ int main(int argc, char **argv)
   step(IH_TRACK_SIGNAL_MS+30U);
   assert((App_Faults()&IH_FAULT_TRACK) && !dbg_pwm_en && dbg_relay && !Tracking_Locked());
   dbg_phase_reject=7; dbg_phase_quality_i=0; dbg_phase_rms_i_adc_v=0; step(30);
+  assert(dbg_trip_phase_reject==1 && dbg_trip_phase_samples==42 && dbg_trip_phase_quality_i==0.82f);
+  assert(dbg_trip_pwm_freq100>0 && dbg_track_trip_state==TRACK_ACQUIRE);
   assert(!History_Recording()); phase_enabled=1; reset();
   /* Cancelling during gate-off priming must never enable the driver later. */
   assert(App_Start()); step(1); assert(pwm_priming && !dbg_pwm_en);
@@ -396,14 +571,17 @@ int main(int argc, char **argv)
     assert(dbg_trip_bus_min_raw==0U && dbg_trip_bus_max_raw==82U);
   }
   assert(output_starts==timer_starts && !dbg_pwm_en && dbg_relay);
-  sample.bus_v=7.0f; sample.bus_adc_v=7.0f*IH_BUS_SCALE; reset();
-  start_and_wait(); step(12000);
+  sample.bus_v=25.0f; sample.bus_adc_v=25.0f*IH_BUS_SCALE; reset();
+  /* Upper-bound startup locks farther from resonance. Allow the coordinated
+   * lag and power slew to settle with the default screen cap. */
+  start_and_wait(); step(25000);
   assert(Tracking_Locked() && Power_State()==POWER_REGULATE && fabsf(sample.active_power_w-50)<1.5f);
   assert(Power_SetTargetW(0)); step(1);
   assert(App_State()==IH_IDLE && !dbg_pwm_en && dbg_relay && App_Faults()==0);
-  start_and_wait(); force_power=1; forced_power=80; step(20);
+  start_and_wait(); force_power=1; forced_power=IH_POWER_TRIP_W+5; step(20);
   assert((App_Faults()&IH_FAULT_POWER) && !dbg_pwm_en && dbg_relay && Power_Error()==POWER_EXCESS);
-  assert(dbg_power_trip_w==80);
+  assert(dbg_power_trip_w==forced_power);
+  assert(phase_diagnostics_frozen && dbg_trip_power_w==forced_power);
   force_power=0; reset();
   start_and_wait(); sample.adc_clipped=1; step(10);
   assert((App_Faults()&IH_FAULT_POWER) && Power_Error()==POWER_FEEDBACK && (dbg_trip_inputs&8U));

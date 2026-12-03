@@ -251,7 +251,10 @@ static void Event(const HmiEvent *e)
           (e->page == 2U && plot_meta[3] == 0 && plot_meta[4] > 0 && plot_meta[4] <= 10290) ||
           (e->page == 3U && plot_meta[3] == 0 && plot_meta[4] > 0 && plot_meta[4] <= 9999) ||
           (e->page == 4U && plot_meta[3] >= 100 && plot_meta[4] <= 9900 && plot_meta[3] < plot_meta[4]) ||
-          (e->page == 6U && plot_meta[3] == -300 && plot_meta[4] == 300);
+          /* Accept the previous screen while its HMI project is being updated.
+           * Replay scales from the requested bounds, never fixed pixel offsets. */
+          (e->page == 6U && ((plot_meta[3] == -100 && plot_meta[4] == 900) ||
+                            (plot_meta[3] == -300 && plot_meta[4] == 300)));
         if (plot_meta_mask == 63U && axis_ok && (uint32_t)plot_meta[5] == History_Generation() &&
             e->value > 0 && e->value <= 65535 &&
             plot_meta[0] >= 0 && plot_meta[1] <= 86400 && plot_meta[0] < plot_meta[1] &&
@@ -315,6 +318,15 @@ static int32_t Scaled(float v, float scale)
   if (value < -2147483000.0f) return -2147483000L;
   return (int32_t)(value + (value < 0.0f ? -0.5f : 0.5f));
 }
+static void ReadDisplayMeasurement(Measurement *m)
+{
+  Measurement_Get(m);
+#if IH_SAMPLE_REL_DELAY_NS != 0U
+  m->power_valid=m->compensated_power_valid;
+  m->active_power_w=m->power_valid ? m->compensated_power_w : 0.0f;
+  m->phase_deg=m->compensated_phase_deg;
+#endif
+}
 static void Telemetry(void)
 {
   Measurement m;
@@ -325,7 +337,7 @@ static void Telemetry(void)
     if (Commit()) telemetry_pending = 0U;
     return;
   }
-  Measurement_Get(&m);
+  ReadDisplayMeasurement(&m);
   Begin();
   Command("dirty=0");
   Command("run=%d", Active() ? 1 : 0);
@@ -483,7 +495,7 @@ void Hmi_Task(void)
   Measurement history_measurement;
   uint32_t now = HAL_GetTick();
   uint16_t limit = RX_SIZE;
-  Measurement_Get(&history_measurement);
+  ReadDisplayMeasurement(&history_measurement);
   History_Record(now, &history_measurement, Program_Get()->target_c[0], App_Frequency100());
   if (rx_bad || tx_bad) {
     if (Active()) CommunicationTrip((rx_bad ? IH_HMI_FAULT_RX : 0U) |

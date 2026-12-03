@@ -831,7 +831,7 @@
       "page": 4,
       "id": 41,
       "name": "bfhi",
-      "label": "25",
+      "label": "40",
       "touch": "65 04 29 00 FF FF FF",
       "requests": []
     },
@@ -1503,7 +1503,7 @@
       "id": 35,
       "var": "fhi",
       "label": "搜频上限",
-      "initial": 25,
+      "initial": 40,
       "unit": "kHz",
       "low": 12,
       "high": 40

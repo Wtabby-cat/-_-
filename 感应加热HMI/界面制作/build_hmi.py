@@ -156,7 +156,7 @@ for pid,prefix,value in [(2,'t',600),(3,'p',600),(4,'f',60),(6,'a',60)]:
     for item in pair:item['view_only']=True
     WINDOWS[pid]=pair
 
-FLO=param('flo','搜频下限',15,'kHz',11,39);FHI=param('fhi','搜频上限',25,'kHz',12,40)
+FLO=param('flo','搜频下限',15,'kHz',11,39);FHI=param('fhi','搜频上限',40,'kHz',12,40)
 _config=(SCRIPT_ROOT.parent.parent/'Core/Inc/ih_config.h').read_text('utf8')
 def protection_limit(name):
     match=re.search(r'^#define\s+'+name+r'\s+(\d+)\s*$',_config,re.M)
@@ -323,7 +323,7 @@ p.text('tSetpoint','50.00 W',670,200,114,24,font=2,color=TEAL,align=1)
 
 # 4: frequency
 p=Page(4,'曲线调试频率','频率曲线',2);p.frame();p.tabs(2);p.curve_controls()
-plot(p,60,140,460,176,(15,25),[(15,'15'),(20,'20'),(25,'25')],[(0,'0'),(.5,'30'),(1,'60')],[([(x,20.1+.3*math.exp(-8*x)+.005*math.sin(x*160)) for x in points],GREEN)],'工作频率 / kHz','时间 / s')
+plot(p,60,140,460,176,(15,40),[(15,'15'),(27.5,'27.5'),(40,'40')],[(0,'0'),(.5,'30'),(1,'60')],[([(x,20.1+.3*math.exp(-8*x)+.005*math.sin(x*160)) for x in points],GREEN)],'工作频率 / kHz','时间 / s')
 p.line(548,98,548,364);p.text('lFreq','当前频率',568,108,216,28,font=2,align=1);p.text('tFreq','--',588,142,140,48,font=4,color=TEAL,align=1)
 p.text('uFreq','kHz',730,158,46,26,font=3,align=1)
 p.text('tLocked','未锁定',570,202,214,28,font=2,color=TEAL,align=1)
@@ -351,7 +351,7 @@ p.button('bReset','故障复位',606,372,178,38,font=2,code='if(run==0)\r\n{\r\n
 
 # 6: the fourth curve tab, complementing the reference set.
 p=Page(6,'曲线调试相位','相位差曲线',2);p.frame();p.tabs(3);p.curve_controls()
-plot(p,60,140,460,176,(-30,30),[(-30,'-30'),(0,'0'),(30,'30')],[(0,'0'),(.5,'30'),(1,'60')],[([(x,24*math.exp(-7*x)+.7*math.sin(x*38)) for x in points],TEAL)],'相位差 / °','时间 / s')
+plot(p,60,140,460,176,(-10,90),[(-10,'-10'),(40,'40'),(90,'90')],[(0,'0'),(.5,'30'),(1,'60')],[([(x,24*math.exp(-7*x)+.7*math.sin(x*38)) for x in points],TEAL)],'相位差 / °','时间 / s')
 p.line(548,98,548,364);p.text('lPhase','当前相位差',568,112,216,30,font=2,align=1);p.text('tAngle','--',598,156,140,48,font=4,color=TEAL,align=1);p.text('uAngle','°',738,166,30,32,align=1)
 p.text('tLocked','未锁定',570,226,214,28,color=TEAL,align=1)
 p.text('tInfo','',568,284,216,66,font=3,color=MUTED)

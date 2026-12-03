@@ -803,7 +803,7 @@ editmax=39
 page 7
 }
 
-## bfhi 25 触摸弹起
+## bfhi 40 触摸弹起
 
 printh 65 04 29 00 FF FF FF
 if(run==0)

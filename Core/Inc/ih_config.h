@@ -24,8 +24,20 @@
 /* Field-verified for this CT: red -> JP7-1, black -> JP7-2.
  * Swapping the previous connection changed ~+163 deg / negative watts
  * to ~-17 deg / positive watts. Retain +1 and preserve signed power.
- * The remaining analogue-path phase delay has not been calibrated. */
+ * The analogue-path relative delay below is a provisional bench setting. */
 #define IH_POWER_POLARITY         1.0f
+/* User-authorized fixed-delay trial, NOT a completed calibration. Positive
+ * means the voltage path lags the current path. Delay current samples for
+ * covariance and rotate the fitted voltage/current phase by +360*f*delay.
+ * Power control uses the estimate after first lock. Positive power limits
+ * use the same estimate. Phase tracking keeps its established raw constraint.
+ * Set to 0 to restore uncompensated operation. Keep within the history size. */
+#ifndef IH_SAMPLE_REL_DELAY_NS
+#define IH_SAMPLE_REL_DELAY_NS    2400U
+#endif
+#if IH_SAMPLE_REL_DELAY_NS > 4000U
+#error Relative delay must be between 0 and 4000 ns
+#endif
 #define IH_ADC_CLIP_MARGIN        8U
 /* 170 MHz / 4 / (12.5 sampling + 12.5 conversion). Phase capture rejects
  * blocks interrupted by the injected PA7/temperature conversions. */
@@ -90,16 +102,26 @@
 #define IH_PWM_SOFTSTART_MS       500U
 #define IH_PWM_START_MDEG         2000U
 #define IH_PWM_RAMP_MAX_STEP_MS   5U
-/* Frequency is kHz * 100. Phase compensation is intentionally zero for now. */
+/* Frequency is kHz * 100. Display phase uses IH_SAMPLE_REL_DELAY_NS. */
 #define IH_TRACK_MIN_FREQ100     1100U
 #define IH_TRACK_MAX_FREQ100     4000U
 #define IH_TRACK_DEFAULT_LO100   1500U
-#define IH_TRACK_DEFAULT_HI100   2500U
+#define IH_TRACK_DEFAULT_HI100   4000U
 /* Probe ceiling before the power controller takes over after phase lock. */
 #define IH_PWM_FIXED_PHASE10     600U
-#define IH_POWER_TARGET_W        50.0f
-#define IH_POWER_MAX_W           50.0f
-#define IH_POWER_TRIP_W          75.0f
+/* 25-30 V bench: high-frequency narrow pulses have poor current SNR.
+ * Descend at 20 degrees first, then ramp at 30 kHz before phase acquisition.
+ * Signed-power, ADC, voltage and current protections remain active. */
+#ifndef IH_LOW_BUS_STARTUP
+#define IH_LOW_BUS_STARTUP        1
+#endif
+#define IH_LOW_BUS_PROBE100       3000U
+#define IH_LOW_BUS_PROBE_PHASE10  200U
+#define IH_LOW_BUS_ACQUIRE_PHASE10 1200U
+#define IH_LOW_BUS_SWEEP_MS       10U
+#define IH_POWER_TARGET_W        150.0f
+/* Independent compensated-watt trip with 10% headroom above the target. */
+#define IH_POWER_TRIP_W          165.0f
 #define IH_POWER_MIN_PHASE10     20U
 #define IH_POWER_MAX_PHASE10     1800U
 #define IH_POWER_KP_PHASE10_W    1.5f
@@ -116,14 +138,20 @@
 #define IH_TRACK_SETTLE_MS       50U
 #define IH_TRACK_SIGNAL_MS       250U
 #define IH_SEARCH_TIMEOUT_MS     15000U
-#define IH_PLL_TIMEOUT_MS        5000U
-#define IH_PLL_TARGET_DEG        10.0f
+#define IH_PLL_TIMEOUT_MS        12000U
+#define IH_PLL_MIN_TARGET_DEG    10.0f
+/* Test tuning: extra angular reserve beyond dead time and the lock band. */
+#define IH_ZVS_RESERVE_DEG       5.0f
+#define IH_ZVS_LAG_ADVANCE_MAX_DEG 4.0f
+#define IH_PWM_DEADTIME_TICKS    85U /* DIV1, 170 MHz */
+#define IH_BUS_FEEDFORWARD_TAU_S 0.10f
 #define IH_PLL_BAND_DEG          3.0f
+#define IH_PLL_FINE_BAND_DEG     0.5f
 #define IH_PLL_MIN_PHASE_DEG     3.0f
 #define IH_PLL_LOCK_MS           300U
 #define IH_PLL_KP_HZ_PER_DEG     8.0f
-#define IH_PLL_KI_HZ_PER_DEG_S    40.0f
-#define IH_PLL_MAX_STEP100       2.0f
+#define IH_PLL_KI_HZ_PER_DEG_S   160.0f
+#define IH_PLL_MAX_STEP100       5.0f
 #define IH_RESET_STABLE_MS        200U
 #define IH_ADC_BUF_SIZE           256U
 #define IH_HMI_BAUD               9600U
@@ -132,7 +160,7 @@
 #define IH_HMI_QUERY_TIMEOUT_MS   600U
 #define IH_HMI_RESYNC_MS          3000U
 /* Visible build identifier for field diagnostics. */
-#define IH_FW_DIAG_VERSION        110228U
+#define IH_FW_DIAG_VERSION        120218U
 
 /* No guessed physical protection thresholds: configure/save on page 5. */
 #define IH_DEFAULT_OV_V           0

@@ -39,6 +39,18 @@ volatile int32_t dbg_ov_limit_v;
 volatile uint32_t dbg_trip_ov_source;
 volatile float dbg_trip_ov_limit_v, dbg_trip_bus_peak_v;
 volatile uint32_t dbg_trip_bus_min_raw, dbg_trip_bus_max_raw;
+volatile uint32_t dbg_trip_phase_reject,dbg_trip_phase_samples,dbg_trip_phase_age_ms;
+volatile uint32_t dbg_trip_phase_freq100,dbg_trip_pwm_freq100;
+volatile float dbg_trip_phase_quality_i,dbg_trip_phase_quality_v;
+volatile float dbg_trip_phase_rms_i_adc_v,dbg_trip_phase_rms_v_adc_v;
+volatile float dbg_trip_phase_deg,dbg_trip_power_w,dbg_trip_fundamental_w;
+/* ST-Link bench mailbox. Every start goes through the normal interlocks.
+ * No boot auto-start or automatic fault retry. A lost host stops after 10 s. */
+volatile uint32_t dbg_bench_request,dbg_bench_result,dbg_bench_active;
+volatile uint32_t dbg_bench_probe100=4000U,dbg_bench_last_request;
+volatile uint32_t dbg_bench_probe_phase10=200U;
+static uint32_t bench_tick,bench_start;
+
 static void DisableGate(void)
 {
   /* Direct register writes are usable even with interrupts/HAL unavailable. */
@@ -69,6 +81,17 @@ static void StopOutputs(void)
   HAL_HRTIM_WaveformCountStop(&hhrtim1, IH_POWER_TIMERS);
   dbg_pwm_en = 0U;
 }
+static void CapturePhase(const Measurement *m)
+{
+  Measurement_SetPhaseDiagnosticsFrozen(1U);
+  dbg_trip_phase_reject=dbg_phase_reject; dbg_trip_phase_samples=dbg_phase_samples;
+  dbg_trip_phase_quality_i=dbg_phase_quality_i; dbg_trip_phase_quality_v=dbg_phase_quality_v;
+  dbg_trip_phase_rms_i_adc_v=dbg_phase_rms_i_adc_v; dbg_trip_phase_rms_v_adc_v=dbg_phase_rms_v_adc_v;
+  dbg_trip_phase_age_ms=HAL_GetTick()-m->phase_sample_tick;
+  dbg_trip_phase_freq100=m->phase_frequency100; dbg_trip_pwm_freq100=App_Frequency100();
+  dbg_trip_phase_deg=m->phase_deg; dbg_trip_power_w=m->active_power_w;
+  dbg_trip_fundamental_w=dbg_fundamental_power_w;
+}
 void App_Stop(void)
 {
   if (state == IH_RUNNING || state == IH_PRECHARGE) elapsed_ms = HAL_GetTick() - start_tick;
@@ -81,6 +104,9 @@ static void Trip(uint32_t faults)
   Measurement m;
   if ((faults & ~fault_mask) == 0U) return;
   Measurement_Get(&m);
+  if (fault_mask == 0U) {
+    CapturePhase(&m);
+  }
   /* Keep the initiating fault frozen. Later hardware/link faults while stopped
    * still latch, but must not overwrite the evidence from the original trip. */
   if (fault_mask == 0U) {
@@ -261,8 +287,40 @@ void App_Init(void)
   Workpiece_Init();
   dbg_app_init_stage = 6U;
 }
+static void BenchTask(uint32_t now)
+{
+  uint32_t request=dbg_bench_request;
+  Measurement m;
+  dbg_bench_request=0U;
+  if (dbg_bench_active==2U && now-bench_start>=650U) {
+    if (fault_mask==0U) { Measurement_Get(&m); CapturePhase(&m); }
+    App_Stop(); dbg_bench_active=0U; dbg_bench_result=4U;
+  }
+  if (dbg_bench_active && (now-bench_tick>=10000U || now-bench_start>=240000U)) {
+    App_Stop(); dbg_bench_active=0U; dbg_bench_result=3U;
+  }
+  if (!request) return;
+  dbg_bench_last_request=request;
+  dbg_bench_result=2U;
+  if (request==0x53544F50U) { /* STOP */
+    App_Stop(); dbg_bench_active=0U; dbg_bench_result=1U;
+  } else if (request==0x52455345U) { /* RESE */
+    dbg_bench_result=App_ResetFault() ? 1U : 2U;
+  } else if (request==0x4B454550U && dbg_bench_active) { /* KEEP */
+    bench_tick=now; dbg_bench_result=1U;
+  } else if ((request==0x53544152U || request==0x50524F42U) && !dbg_bench_active) {
+    uint32_t upper=request==0x50524F42U ? dbg_bench_probe100 : 4000U;
+    Measurement_Get(&m);
+    if (upper>=2500U && upper<=4000U && dbg_bench_probe_phase10>=20U && dbg_bench_probe_phase10<=900U &&
+        m.bus_valid && m.bus_v>=25.0f && m.bus_v<=30.0f &&
+        Program_Get()->power_limit_w<=IH_PROGRAM_DEFAULT_POWER_LIMIT_W && App_StartSearch(1500U,upper)) {
+      bench_tick=bench_start=now; dbg_bench_active=request==0x50524F42U ? 2U : 1U; dbg_bench_result=1U;
+    }
+  }
+}
 void App_Task(void)
 {
+  Measurement start_sample;
   uint32_t now = HAL_GetTick(), faults;
   Workpiece_Task();
   Measurement_BusTask();
@@ -294,6 +352,7 @@ void App_Task(void)
     if (!clear_tracking) { clear_tracking = 1U; clear_since = now; }
   } else clear_tracking = 0U;
   if (state == IH_PRECHARGE) {
+    Measurement_Get(&start_sample);
     /* Preserve the actual cause rather than relabelling OV/OC/UV as BUS. */
     if (!InputsReady()) {
       faults = PresentFaults(1U);
@@ -301,7 +360,8 @@ void App_Task(void)
     }
     else if (dbg_relay && (uint32_t)(now - relay_tick) >= IH_RELAY_SETTLE_MS) {
       if (!pwm_priming) {
-        if (!Pwm_PrepareAt(Tracking_Upper100(),IH_PWM_FIXED_PHASE10)) Error_Handler();
+        if (!Pwm_PrepareAt(Tracking_Upper100(),dbg_bench_active==2U ? dbg_bench_probe_phase10 :
+                           Tracking_StartupPhase10(start_sample.bus_v))) Error_Handler();
         __HAL_HRTIM_SETCOUNTER(&hhrtim1, HRTIM_TIMERINDEX_MASTER, 0U);
         __HAL_HRTIM_SETCOUNTER(&hhrtim1, HRTIM_TIMERINDEX_TIMER_A, 0U);
         __HAL_HRTIM_SETCOUNTER(&hhrtim1, HRTIM_TIMERINDEX_TIMER_B, 0U);
@@ -318,7 +378,9 @@ void App_Task(void)
         else {
           /* Waiting for the bus/relay may take seconds. Search/ramp timing
            * starts from actual gate enable, not the earlier START request. */
-          Tracking_Start(HAL_GetTick());
+          if (dbg_bench_active==2U) Tracking_Start(HAL_GetTick());
+          else Tracking_StartAtBus(HAL_GetTick(),start_sample.bus_v);
+          Measurement_SetPhaseDiagnosticsFrozen(0U);
           HAL_GPIO_WritePin(PWM_EN_N_GPIO_Port, PWM_EN_N_Pin, GPIO_PIN_RESET);
           ++dbg_pwm_start_count;
           dbg_pwm_en = 1U; state = IH_RUNNING; pwm_priming = 0U;
@@ -330,10 +392,11 @@ void App_Task(void)
   if (state == IH_RUNNING) {
     Measurement m;
     Measurement_Get(&m);
+    Tracking_SetLagAdvance(Power_LagAdvanceDeg());
     Tracking_Task(HAL_GetTick(),&m);
     if (Tracking_State()==TRACK_FAILED) Trip(IH_FAULT_TRACK);
     else {
-      Power_Task(HAL_GetTick(),&m,Tracking_Locked());
+      Power_Task(HAL_GetTick(),&m,Tracking_Locked(),dbg_track_target_deg);
       if (Power_State()==POWER_FAILED) Trip(IH_FAULT_POWER);
       else if (Power_State()==POWER_STOP_REQUEST) App_Stop();
       else Pwm_Task(HAL_GetTick(), m.bus_valid && m.bus_v > (float)protection.uv &&
@@ -341,6 +404,7 @@ void App_Task(void)
     }
   }
   Hmi_Task();
+  BenchTask(HAL_GetTick());
   if ((uint32_t)(now - led_tick) >= 500U) {
     led_tick = now; HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_13);
   }

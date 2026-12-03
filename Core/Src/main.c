@@ -687,11 +687,11 @@ static void MX_HRTIM1_Init(void)
    * This deadtime stays fixed when the PWM period is changed for a sweep.
    */
   pDeadTimeCfg.Prescaler = HRTIM_TIMDEADTIME_PRESCALERRATIO_DIV1;
-  pDeadTimeCfg.RisingValue = 85;
+  pDeadTimeCfg.RisingValue = IH_PWM_DEADTIME_TICKS;
   pDeadTimeCfg.RisingSign = HRTIM_TIMDEADTIME_RISINGSIGN_POSITIVE;
   pDeadTimeCfg.RisingLock = HRTIM_TIMDEADTIME_RISINGLOCK_WRITE;
   pDeadTimeCfg.RisingSignLock = HRTIM_TIMDEADTIME_RISINGSIGNLOCK_WRITE;
-  pDeadTimeCfg.FallingValue = 85;
+  pDeadTimeCfg.FallingValue = IH_PWM_DEADTIME_TICKS;
   pDeadTimeCfg.FallingSign = HRTIM_TIMDEADTIME_FALLINGSIGN_POSITIVE;
   pDeadTimeCfg.FallingLock = HRTIM_TIMDEADTIME_FALLINGLOCK_WRITE;
   pDeadTimeCfg.FallingSignLock = HRTIM_TIMDEADTIME_FALLINGSIGNLOCK_WRITE;
@@ -963,6 +963,36 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
+
+void Measurement_ReadPhaseClock(uint32_t clock[IH_PHASE_CLOCK_WORDS])
+{
+  uint32_t previous,remaining,next,before,after,attempt;
+  clock[0]=0U; clock[7]=0U;
+  if (hdma_adc1.Instance==NULL || hhrtim1.Instance==NULL) return;
+  clock[4]=hhrtim1.Instance->sMasterRegs.MPER;
+  clock[5]=hhrtim1.Instance->sTimerxRegs[1].CMP1xR;
+  if (!(hhrtim1.Instance->sMasterRegs.MCR&HRTIM_MCR_MCEN) || !clock[4]) return;
+  previous=hhrtim1.Instance->sMasterRegs.MCNTR;
+  remaining=hdma_adc1.Instance->CNDTR;
+  if (!remaining || remaining>IH_ADC_BUF_SIZE) return;
+  /* Bounded, read-only diagnostic. Usually observes the next 1.7 MHz DMA
+   * write in <1 us. Timeout leaves only this timing record invalid; it never
+   * changes ADC, PWM, protections or the phase/power feedback values. */
+  for (attempt=0U; attempt<32U; ++attempt) {
+    before=hhrtim1.Instance->sMasterRegs.MCNTR;
+    next=hdma_adc1.Instance->CNDTR;
+    after=hhrtim1.Instance->sMasterRegs.MCNTR;
+    clock[7]=attempt+1U;
+    if (next!=remaining) {
+      if ((remaining>1U && next!=remaining-1U) ||
+          (remaining==1U && next!=0U && next!=IH_ADC_BUF_SIZE)) return;
+      clock[1]=previous; clock[2]=after; clock[3]=next;
+      clock[0]=1U;
+      return;
+    }
+    previous=before;
+  }
+}
 
 /* USER CODE END 4 */
 

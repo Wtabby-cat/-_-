@@ -2,7 +2,7 @@
 
 在项目根目录运行 python CV/test.py，或直接在 IDE 里运行本文件。
 换图可修改下面的 IMAGE_PATH，也可运行 python CV/test.py CV/fotric_02.png。
-论文图 4-7 和图 4-8 的子图分别保存到 CV/output/<图片名>/。
+论文图 4-7 的 5 张子图和图 4-8 的 4 张子图分别保存到 CV/output/<图片名>/。
 实测温度可直接输入 AnalyzIR 导出的逐像素摄氏温度 CSV。
 """
 
@@ -14,7 +14,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 
-IMAGE_PATH = "fotric_02.png"  # 相对本文件所在目录，也可填写绝对路径
+IMAGE_PATH = "image.png"  # 相对本文件所在目录，也可填写绝对路径
 HERE = Path(__file__).resolve().parent
 
 # 样图采用相同机位。色标参数为（中心列，顶行，底行，最低温，最高温）。
@@ -158,12 +158,13 @@ def process_roi(preview, gray_source, roi, dark, straight_tube):
     contours, _ = cv2.findContours(hot_mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE, offset=(x, y))
     cv2.drawContours(overlay, contours, -1, (30, 255, 30), 2)
     figures = [
-        ("fig4-7a_original", preview[crop]),
-        ("fig4-7b_grayscale", gray),
-        ("fig4-7c_median", filtered),
-        ("fig4-7d_equalized", enhanced),
-        ("fig4-8a_roi", roi_outline),
-        ("fig4-8b_otsu", binary),
+        ("fig4-7a_roi", roi_outline),
+        ("fig4-7b_original", preview[crop]),
+        ("fig4-7c_grayscale", gray),
+        ("fig4-7d_median", filtered),
+        ("fig4-7e_equalized", enhanced),
+        ("fig4-8a_otsu", binary),
+        ("fig4-8b_morphology", closed),
         ("fig4-8c_heated_mask", hot_mask),
         ("fig4-8d_heated_overlay", overlay),
     ]

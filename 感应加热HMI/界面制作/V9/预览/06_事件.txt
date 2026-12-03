@@ -143,10 +143,10 @@ fieldOK=dataFlags&64
 if(fieldOK>0)
 {
 tInfo.txt="电压超前电流为正"
-tmp=0-300
-if(phase10<tmp||phase10>300)
+tmp=0-100
+if(phase10<tmp||phase10>900)
 {
-tInfo.txt="超出±30°曲线范围"
+tInfo.txt="超出-10°至90°曲线范围"
 }
 }
 }
@@ -468,10 +468,10 @@ fieldOK=dataFlags&64
 if(fieldOK>0)
 {
 tInfo.txt="电压超前电流为正"
-tmp=0-300
-if(phase10<tmp||phase10>300)
+tmp=0-100
+if(phase10<tmp||phase10>900)
 {
-tInfo.txt="超出±30°曲线范围"
+tInfo.txt="超出-10°至90°曲线范围"
 }
 }
 }
@@ -812,8 +812,8 @@ tFoot.txt="已恢复实时"
 
 ## bView  触摸弹起
 
-axisLo=0-300
-axisHi=300
+axisLo=0-100
+axisHi=900
 curveEpoch=curveEpoch+1
 if(curveEpoch>65535)
 {
@@ -1637,10 +1637,10 @@ fieldOK=dataFlags&64
 if(fieldOK>0)
 {
 tInfo.txt="电压超前电流为正"
-tmp=0-300
-if(phase10<tmp||phase10>300)
+tmp=0-100
+if(phase10<tmp||phase10>900)
 {
-tInfo.txt="超出±30°曲线范围"
+tInfo.txt="超出-10°至90°曲线范围"
 }
 }
 }

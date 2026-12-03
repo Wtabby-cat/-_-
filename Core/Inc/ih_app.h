@@ -50,4 +50,8 @@ extern volatile int32_t dbg_ov_limit_v;
 extern volatile uint32_t dbg_trip_ov_source;
 extern volatile float dbg_trip_ov_limit_v, dbg_trip_bus_peak_v;
 extern volatile uint32_t dbg_trip_bus_min_raw, dbg_trip_bus_max_raw;
+extern volatile uint32_t dbg_trip_phase_reject,dbg_trip_phase_samples,dbg_trip_phase_age_ms;
+extern volatile uint32_t dbg_trip_phase_freq100,dbg_trip_pwm_freq100;
+extern volatile float dbg_trip_phase_quality_i,dbg_trip_phase_quality_v;
+extern volatile float dbg_trip_phase_rms_i_adc_v,dbg_trip_phase_rms_v_adc_v;
 #endif

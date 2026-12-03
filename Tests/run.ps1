@@ -8,13 +8,13 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Keil project module check failed' }
     $includeArgs = @('-ICore/Inc', '-IDrivers/STM32G4xx_HAL_Driver/Inc',
         '-IDrivers/CMSIS/Device/ST/STM32G4xx/Include', '-IDrivers/CMSIS/Include')
-    $flags = @('-std=c99', '-DSTM32G474xx', '-DUSE_HAL_DRIVER', '-Wall', '-Wextra', '-Werror',
+    $flags = @('-std=c99', '-DSTM32G474xx', '-DUSE_HAL_DRIVER', '-DIH_LOW_BUS_STARTUP=0', '-DIH_SAMPLE_REL_DELAY_NS=0', '-Wall', '-Wextra', '-Werror',
         '-Wno-pointer-to-int-cast', '-Wno-int-to-pointer-cast')
     & gcc @flags @includeArgs Tests/test_protocol_protection.c Core/Src/ih_protocol.c Core/Src/ih_protection.c -o tmp/test_protocol_protection.exe
     if ($LASTEXITCODE -ne 0) { throw 'Protocol test compilation failed' }
     & ./tmp/test_protocol_protection.exe
     if ($LASTEXITCODE -ne 0) { throw 'Protocol/protection tests failed' }
-    & gcc @flags @includeArgs Tests/test_hmi.c Core/Src/ih_hmi.c Core/Src/ih_history.c Core/Src/ih_protocol.c Core/Src/ih_protection.c Core/Src/ih_program.c Core/Src/ih_uart.c Core/Src/ih_workpiece.c -o tmp/test_hmi.exe
+    & gcc @flags -UIH_SAMPLE_REL_DELAY_NS @includeArgs Tests/test_hmi.c Core/Src/ih_hmi.c Core/Src/ih_history.c Core/Src/ih_protocol.c Core/Src/ih_protection.c Core/Src/ih_program.c Core/Src/ih_uart.c Core/Src/ih_workpiece.c -o tmp/test_hmi.exe
     if ($LASTEXITCODE -ne 0) { throw 'HMI test compilation failed' }
     & ./tmp/test_hmi.exe
     if ($LASTEXITCODE -ne 0) { throw 'HMI tests failed' }
@@ -36,6 +36,20 @@ try {
     if ($LASTEXITCODE -ne 0) { throw '10 V relay wait/settle/PWM startup test failed' }
     & ./tmp/test_app.exe relay_wrap
     if ($LASTEXITCODE -ne 0) { throw '10 V relay tick-wrap/latch test failed' }
+    & ./tmp/test_app.exe power_profile
+    if ($LASTEXITCODE -ne 0) { throw 'Variable bus / timed power and lag control test failed' }
+    & ./tmp/test_app.exe power_profile_wide
+    if ($LASTEXITCODE -ne 0) { throw '15-40 kHz search and timed power profile test failed' }
+    & ./tmp/test_app.exe bench_range
+    if ($LASTEXITCODE -ne 0) { throw '25 kHz field-point replay / 15-40 kHz control test failed' }
+    & ./tmp/test_app.exe bench_debug
+    if ($LASTEXITCODE -ne 0) { throw 'ST-Link bench mailbox interlock tests failed' }
+    & gcc @flags -UIH_LOW_BUS_STARTUP -DIH_LOW_BUS_STARTUP=1 @includeArgs Tests/test_app.c Core/Src/ih_protection.c Core/Src/ih_program.c Core/Src/ih_history.c Core/Src/ih_tracking.c Core/Src/ih_power.c -o tmp/test_app_low_bus.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Low-bus startup test compilation failed' }
+    & ./tmp/test_app_low_bus.exe low_bus_start
+    if ($LASTEXITCODE -ne 0) { throw 'Low-bus startup / coordinated angle profile test failed' }
+    & ./tmp/test_app_low_bus.exe low_bus_acquire
+    if ($LASTEXITCODE -ne 0) { throw 'Low-bus first qualified sample acquisition test failed' }
     & ./tmp/test_app.exe ov_sources
     if ($LASTEXITCODE -ne 0) { throw 'OV limit mirror/source/frozen evidence test failed' }
     & gcc @flags @includeArgs Tests/test_pwm.c -o tmp/test_pwm.exe
@@ -50,6 +64,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Power loop test compilation failed' }
     & ./tmp/test_power.exe
     if ($LASTEXITCODE -ne 0) { throw 'Power loop tests failed' }
+    & gcc @flags -UIH_SAMPLE_REL_DELAY_NS @includeArgs Tests/test_power.c Core/Src/ih_power.c -o tmp/test_power_compensated.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Compensated power loop test compilation failed' }
+    & ./tmp/test_power_compensated.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Compensated power loop tests failed' }
     & gcc @flags @includeArgs Tests/test_phase_pwm.c Core/Src/ih_phase.c -o tmp/test_phase_pwm.exe
     if ($LASTEXITCODE -ne 0) { throw 'PWM phase test compilation failed' }
     & ./tmp/test_phase_pwm.exe
@@ -66,6 +84,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Power measurement test compilation failed' }
     & ./tmp/test_measurement.exe
     if ($LASTEXITCODE -ne 0) { throw 'Power measurement tests failed' }
+    & gcc @flags -UIH_SAMPLE_REL_DELAY_NS @includeArgs Tests/test_delay_compensation.c Core/Src/ih_phase.c -o tmp/test_delay_compensation.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Delay-compensated measurement compilation failed' }
+    & ./tmp/test_delay_compensation.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Delay-compensated measurement tests failed' }
     & gcc @flags @includeArgs '-DIH_CURRENT_SENSOR_CONNECTED=0' Tests/test_measurement.c Core/Src/ih_phase.c -o tmp/test_measurement_disconnected.exe
     if ($LASTEXITCODE -ne 0) { throw 'Disconnected CT measurement test compilation failed' }
     & ./tmp/test_measurement_disconnected.exe

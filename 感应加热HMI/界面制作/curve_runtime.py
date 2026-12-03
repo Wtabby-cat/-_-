@@ -46,7 +46,7 @@ def install(pages, g, windows, rgb, draw, blue, green, teal):
             setup += ['axisHi=axisHi+30','axisHi=axisHi*10']
         elif p.pid==3:setup=['axisLo=0','axisHi=plim']
         elif p.pid==4:setup=['axisLo=flo*100','axisHi=fhi*100']
-        else:setup=['axisLo=0-300','axisHi=300']
+        else:setup=['axisLo=0-100','axisHi=900']
         # Dedicated view frames use the existing signed parameter framing.
         view=setup+['curveEpoch=curveEpoch+1','if(curveEpoch>65535)','{','curveEpoch=1','}',
               'plotCut=-1','if(frozen==1)','{','plotCut=freezeSec','}',
