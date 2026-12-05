@@ -8,6 +8,7 @@
 #include "ih_history.h"
 #include "ih_tracking.h"
 #include "ih_power.h"
+#include "ih_thermal_loop.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -55,7 +56,31 @@ volatile uint32_t dbg_hmi_start_requests, dbg_hmi_page = 0xFFU, dbg_hmi_link;
 volatile uint32_t dbg_hmi_resyncs, dbg_hmi_last_error, dbg_hmi_error_bits;
 volatile uint32_t dbg_hmi_fault_source;
 
-static int Active(void) { return App_State() == IH_RUNNING || App_State() == IH_PRECHARGE; }
+static int Active(void)
+{
+  IhState state=App_State();
+  return state==IH_RUNNING || state==IH_PRECHARGE || state==IH_COAST || state==IH_WAIT_REGION;
+}
+static int32_t TargetC(void)
+{
+#if IH_TEMPERATURE_OUTER_LOOP
+  int32_t target=ThermalLoop_TargetC();
+  if (target>0) return target;
+#endif
+  return Program_Get()->target_c[0];
+}
+static unsigned PhaseState(void)
+{
+#if IH_TEMPERATURE_OUTER_LOOP
+  if (App_Faults()) return 0U;
+  return ThermalLoop_Phase()==THERMAL_WAIT_REGION ? 9U : (unsigned)ThermalLoop_Phase();
+#else
+  if (!Active()) return 0U;
+  if (Tracking_State()==TRACK_SEARCH) return 5U;
+  if (Tracking_State()==TRACK_RAMP) return 6U;
+  return Tracking_Locked() ? 8U : 7U;
+#endif
+}
 static void CommunicationTrip(uint32_t source)
 { dbg_hmi_fault_source = source; App_CommunicationFault(); }
 static void Begin(void) { batch_len = 0U; batch_bad = 0U; }
@@ -343,8 +368,7 @@ static void Telemetry(void)
   Command("run=%d", Active() ? 1 : 0);
   Command("locked=%d", Active() && Tracking_Locked() ? 1 : 0);
   Command("trackState=%u",(unsigned)Tracking_State());
-  Command("phaseState=%d", !Active() ? 0 : Tracking_State()==TRACK_SEARCH ? 5 :
-          Tracking_State()==TRACK_RAMP ? 6 : Tracking_Locked() ? 8 : 7);
+  Command("phaseState=%u",PhaseState());
   if (page == 0U) {
     Command("totalSec=%lu", (unsigned long)App_ElapsedSeconds());
     Command("bus10=%ld", (long)Scaled(m.bus_v, 10.0f));
@@ -364,7 +388,7 @@ static void Telemetry(void)
     Command("low10=%ld", (long)Scaled(m.workpiece.low_c, 10.0f));
   }
   /* Send the fields on the visible page, leaving bandwidth for history replay. */
-  Command("target10=%ld", (long)Program_Get()->target_c[0] * 10L);
+  Command("target10=%ld", (long)TargetC() * 10L);
   if (page == 0U || page == 3U) {
     Command("power100=%ld", (long)(Active() ? Scaled(m.active_power_w, 100.0f) : 0));
     Command("adcClipped=%u", m.adc_clipped ? 1U : 0U);
@@ -397,9 +421,7 @@ static void Telemetry(void)
   Command("runId=%lu", (unsigned long)History_Generation());
   Command("dirty=1");
   Command("click bInput,0");
-  /* HMI owns tState and tPhase; writing these labels directly races its timer.
-   * run drives the heating state; phaseState=4 labels fixed-frequency output
-   * without claiming that temperature stages or closed-loop control exist. */
+  /* HMI owns tState and tPhase; writing labels directly races its timer. */
   if (Commit()) telemetry_pending = 0U;
 }
 static void PlotService(void)
@@ -496,7 +518,7 @@ void Hmi_Task(void)
   uint32_t now = HAL_GetTick();
   uint16_t limit = RX_SIZE;
   ReadDisplayMeasurement(&history_measurement);
-  History_Record(now, &history_measurement, Program_Get()->target_c[0], App_Frequency100());
+  History_Record(now, &history_measurement, TargetC(), App_Frequency100());
   if (rx_bad || tx_bad) {
     if (Active()) CommunicationTrip((rx_bad ? IH_HMI_FAULT_RX : 0U) |
                                     (tx_bad ? IH_HMI_FAULT_TX : 0U));

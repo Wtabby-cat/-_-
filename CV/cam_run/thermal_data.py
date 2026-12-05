@@ -19,6 +19,7 @@ class Analysis:
     stats: Optional[Tuple[float, float, float]]
     source: str
     calibrated: bool
+    region: Optional[Tuple[int, int, int, int]] = None
 
 
 def load_matrix(path):
@@ -34,7 +35,14 @@ def load_matrix(path):
     return np.where((values >= -273.15) & (values <= 9999), values, np.nan).astype(np.float32)
 
 
-def analysis(frame, temperatures=None, colorbar=None, retain_figures=False):
+def statistics(values):
+    values = values[np.isfinite(values)]
+    if values.size:
+        return float(values.mean()), float(values.max()), float(values.min())
+    return None
+
+
+def analysis(frame, temperatures=None, colorbar=None, retain_figures=False, require_tube=False):
     h, w = frame.shape[:2]
     if min(h, w) < 16:
         raise ValueError("热像尺寸太小")
@@ -50,9 +58,11 @@ def analysis(frame, temperatures=None, colorbar=None, retain_figures=False):
     gray = temperatures if temperatures is not None else cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
     x, y, width, height = roi
     crop = np.s_[y:y + height, x:x + width]
-    mask, figures = ir.process_roi(frame, gray, roi, False, True, keep_figures=retain_figures)
+    mask, figures = ir.process_roi(frame, gray, roi, False, True,
+                                   keep_figures=retain_figures, require_tube=require_tube)
     values = None
     if temperatures is not None:
+        mask &= np.isfinite(temperatures[crop])
         values = temperatures[crop][mask]
         source = "逐像素摄氏温度"
     elif colorbar is not None:
@@ -61,12 +71,27 @@ def analysis(frame, temperatures=None, colorbar=None, retain_figures=False):
         source = "样图色标估算"
     else:
         source = "图片未包含温度数据"
-    stats = None
-    if values is not None:
-        values = values[np.isfinite(values)]
-        if values.size:
-            stats = (float(values.mean()), float(values.max()), float(values.min()))
-    return Analysis(frame, stats, source, temperatures is not None), figures
+    stats = statistics(values) if values is not None else None
+    region = None
+    if stats is not None:
+        left, top, width, height = cv2.boundingRect(mask.astype(np.uint8))
+        region = x+left, y+top, width, height
+    return Analysis(frame, stats, source, temperatures is not None, region), figures
+
+
+def live_analysis(frame, temperatures=None, selection=None):
+    if selection is not None:
+        shape, region = selection
+        x, y, width, height = region
+        if shape != frame.shape[:2]:
+            return Analysis(frame, None, "画面尺寸已变化，请重新框选", temperatures is not None)
+        if temperatures is None:
+            return Analysis(frame, None, "手动框选 · RTSP 无实测温度", False, region)
+        values = temperatures[y:y+height, x:x+width]
+        return Analysis(frame, statistics(values), "逐像素摄氏温度 · 手动框选", True, region)
+    if temperatures is None:
+        return Analysis(frame, None, "RTSP 热像画面", False)
+    return analysis(frame, temperatures, require_tube=True)[0]
 
 
 def render(temperatures):

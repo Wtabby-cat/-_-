@@ -32,7 +32,7 @@
   {"name":"SAVE_TIMEOUT","text":"读取超时，参数未修改"},
   {"name":"UV_HISTORY","text":"上次欠压","format":"uv_history"},
   {"name":"READING_PROGRAM","text":"正在读取温控或功率设置"},
-  {"name":"PROGRAM_APPLIED","text":"设置已应用，温控尚未启用"},
+  {"name":"PROGRAM_APPLIED","text":"设置已应用"},
   {"name":"PROGRAM_INVALID","text":"应用失败，请检查参数与运行状态"},
   {"name":"SEARCH_READING","text":"正在读取搜频上下限"},
   {"name":"SEARCH_INVALID","text":"搜频范围须在11至40kHz内"},

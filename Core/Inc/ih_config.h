@@ -119,6 +119,28 @@
 #define IH_LOW_BUS_ACQUIRE_PHASE10 1200U
 #define IH_LOW_BUS_SWEEP_MS       10U
 #define IH_POWER_TARGET_W        150.0f
+/* Set to 0 to build the previous constant-power bench firmware. The temperature
+ * controllers normalize their actuator against the existing 150 W range. */
+#ifndef IH_TEMPERATURE_OUTER_LOOP
+#define IH_TEMPERATURE_OUTER_LOOP  1
+#endif
+#define IH_THERMAL_HOLD_BAND_C      2.0f
+#define IH_THERMAL_SAMPLE_MS       100U
+/* From a stopped bridge, let cooling build enough demand for phase acquisition.
+ * The HMI ceiling can lower this threshold. Running power can still taper to zero. */
+#define IH_THERMAL_RESTART_W        20.0f
+/* Initial tuning from thesis table 3-2. Validate against the real workpiece. */
+#define IH_THERMAL_B0               3.0f
+#define IH_THERMAL_WC               0.025f
+#define IH_THERMAL_WO               0.11f
+#define IH_THERMAL_FUZZY_E          0.03f
+#define IH_THERMAL_FUZZY_EC         0.008f
+#define IH_THERMAL_FUZZY_WC         0.0065f
+#define IH_THERMAL_FUZZY_WO         0.03f
+#define IH_THERMAL_PID_KP           0.012f
+#define IH_THERMAL_PID_KI           0.00013f
+#define IH_THERMAL_PID_KD           0.03f
+#define IH_THERMAL_RATE_TAU_S       2.0f
 /* Independent compensated-watt trip with 10% headroom above the target. */
 #define IH_POWER_TRIP_W          165.0f
 #define IH_POWER_MIN_PHASE10     20U
@@ -159,7 +181,11 @@
 #define IH_HMI_QUERY_TIMEOUT_MS   600U
 #define IH_HMI_RESYNC_MS          3000U
 /* Visible build identifier for field diagnostics. */
+#if IH_TEMPERATURE_OUTER_LOOP
+#define IH_FW_DIAG_VERSION        120222U
+#else
 #define IH_FW_DIAG_VERSION        120219U
+#endif
 
 /* No guessed physical protection thresholds: configure/save on page 5. */
 #define IH_DEFAULT_OV_V           0

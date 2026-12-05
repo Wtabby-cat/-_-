@@ -336,7 +336,7 @@ tFoot.txt="正在读取温控或功率设置"
 }
 if(msgCode==34)
 {
-tFoot.txt="设置已应用，温控尚未启用"
+tFoot.txt="设置已应用"
 }
 if(msgCode==35)
 {
@@ -671,7 +671,7 @@ tFoot.txt="正在读取温控或功率设置"
 }
 if(msgCode==34)
 {
-tFoot.txt="设置已应用，温控尚未启用"
+tFoot.txt="设置已应用"
 }
 if(msgCode==35)
 {
@@ -1879,7 +1879,7 @@ tFoot.txt="正在读取温控或功率设置"
 }
 if(msgCode==34)
 {
-tFoot.txt="设置已应用，温控尚未启用"
+tFoot.txt="设置已应用"
 }
 if(msgCode==35)
 {

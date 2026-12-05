@@ -104,7 +104,7 @@ def install(pages,g,windows,rgb,draw,blue,green,teal):
             refresh+=integer('stage','tStage')+['tStage.txt=tStage.txt+" / "','covx nseg,tFmt.txt,0,0','tStage.txt=tStage.txt+tFmt.txt']
             refresh+=integer('totalSec','tElapsed',' s')+integer('remain','tRemain',' s')
             refresh+=['tPhase.txt="待机"']
-            for value,label in [(1,'升温'),(2,'保温'),(3,'已完成'),(4,'定频输出'),(5,'正在搜频'),(6,'低功率启动'),(7,'锁相捕获'),(8,'锁相跟踪')]:refresh +=[f'if(phaseState=={value})','{',f'tPhase.txt="{label}"','}']
+            for value,label in [(1,'升温'),(2,'保温'),(3,'已完成'),(4,'定频输出'),(5,'正在搜频'),(6,'低功率启动'),(7,'锁相捕获'),(8,'锁相跟踪'),(9,'等待测温区域')]:refresh +=[f'if(phaseState=={value})','{',f'tPhase.txt="{label}"','}']
             refresh += ['tsw bStart,1',f'bStart.bco={rgb(blue)}','if(run==1)','{','tsw bStart,0','bStart.bco=54970','}']
         if p.pid in (0,4,6):
             dest='tLock' if p.pid==0 else 'tLocked'

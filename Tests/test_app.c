@@ -5,6 +5,7 @@
 #include "ih_settings.h"
 #include "ih_tracking.h"
 #include "ih_power.h"
+#include "ih_thermal_loop.h"
 #include <math.h>
 #include <assert.h>
 #include <stdio.h>
@@ -154,6 +155,62 @@ int main(int argc, char **argv)
   if(argc>1 && strcmp(argv[1],"relay_wrap")==0) tick=0xFFFFFFF0U;
   if(argc>1 && strcmp(argv[1],"power_profile")==0) tick=0xffff8000U;
   App_Init(); hardware_barrier();
+#if IH_TEMPERATURE_OUTER_LOOP
+  if (argc>1 && strcmp(argv[1],"temperature_cascade")==0) {
+    ProtectionParams limits={50,1,60,85,90,150};
+    HeatProgram program=*Program_Get();
+    uint32_t run, elapsed;
+    unsigned gate_starts;
+    sample.bus_v=28.0f; link_ok=1;
+    assert(App_SaveProtection(&limits));
+    step(60);
+    assert(App_Start());
+    step(IH_WORKPIECE_STALE_MS+250U);
+    assert(App_State()==IH_WAIT_REGION && App_Faults()==0U && !dbg_pwm_en);
+    assert(History_Recording() && vision_recording && ThermalLoop_Phase()==THERMAL_WAIT_REGION);
+    assert(!App_Start() && !App_ResetFault());
+    App_Stop();
+    sample.workpiece=(WorkpieceTemperature){25,25,26,24,tick,1,1};
+    step(200);
+    assert(App_State()==IH_IDLE && !dbg_pwm_en && !History_Recording());
+    program.mode=HEAT_PID; program.power_limit_w=40;
+    assert(Program_Apply(&program));
+    assert(App_StartSearch(1500,4000));
+    run=History_Generation();
+    step(200);
+    assert(App_State()==IH_WAIT_REGION && !dbg_pwm_en); /* pre-START region cannot arm the bridge */
+    for (elapsed=0;elapsed<30000U && !Tracking_Locked() && !App_Faults();elapsed+=200U) {
+      sample.workpiece.sample_tick=tick;
+      step(200);
+    }
+    if (!Tracking_Locked()) fprintf(stderr,"temperature startup: t=%u fault=%u track=%u target=%.2f\n",
+      elapsed,App_Faults(),Tracking_Error(),Power_TargetW());
+    assert(Tracking_Locked() && dbg_pwm_en && Power_TargetW()==40.0f);
+    assert(vision_recording && vision_run==run);
+    gate_starts=dbg_pwm_start_count;
+    sample.workpiece=(WorkpieceTemperature){82,82,83,81,tick,1,1};
+    step(200);
+    assert(App_State()==IH_COAST && !dbg_pwm_en && History_Recording());
+    assert(Power_TargetW()==0.0f && History_Generation()==run);
+    sample.workpiece=(WorkpieceTemperature){25,25,26,24,tick,1,1};
+    step(250);
+    assert(dbg_pwm_en && dbg_pwm_start_count==gate_starts+1U && History_Generation()==run);
+    step(IH_WORKPIECE_STALE_MS);
+    assert(App_Faults()==IH_FAULT_TEMP_LOST && !dbg_pwm_en && !vision_recording);
+    sample.workpiece.sample_tick=tick;
+    reset();
+    assert(App_Start());
+    step(5);
+    sample.workpiece.sample_tick=tick;
+    step(300);
+    assert(dbg_pwm_en);
+    sample.workpiece.high_c=150.0f; sample.workpiece.sample_tick=tick;
+    step(1);
+    assert(App_Faults()==IH_FAULT_WORKPIECE_HOT && !dbg_pwm_en && !History_Recording());
+    puts("PASS: wait for ROI with bridge off, STOP cancels, fresh ROI advances same run, stale/hot stops");
+    return 0;
+  }
+#endif
   if (argc>1 && (strcmp(argv[1],"low_bus_start")==0 || strcmp(argv[1],"low_bus_acquire")==0)) {
     ProtectionParams limits={35,1,10,85,90,150};
     unsigned elapsed; uint32_t previous=4000; int locked_once=0;

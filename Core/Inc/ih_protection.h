@@ -1,10 +1,12 @@
 #ifndef IH_PROTECTION_H
 #define IH_PROTECTION_H
 #include <stdint.h>
+#define IH_FAULT_TEMP_LOST (1UL << 1) /* Existing HMI alarm 1. */
 #define IH_FAULT_TRACK (1UL << 2) /* existing HMI alarm 2: lock failure */
 #define IH_FAULT_OV  (1UL << 3)
 #define IH_FAULT_UV  (1UL << 4)
 #define IH_FAULT_OC  (1UL << 5)
+#define IH_FAULT_WORKPIECE_HOT (1UL << 8) /* Existing HMI alarm 8. */
 /* Internal faults have no matching V8 alarm text; reported in page footer. */
 #define IH_FAULT_ADC (1UL << 9)
 #define IH_FAULT_BUS (1UL << 10)

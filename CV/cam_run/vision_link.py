@@ -4,8 +4,10 @@ from binascii import crc_hqx
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Optional
 
 MASK32 = 0xFFFFFFFF
+WAITING_FOR_REGION = 4
 
 
 def frame(text):
@@ -29,7 +31,7 @@ class Decoder:
                 if sep and len(checksum) == 4 and all(c in b"0123456789ABCDEF" for c in checksum):
                     if crc_hqx(body, 0xFFFF) == int(checksum, 16):
                         yield body.decode("ascii").split(",")
-            elif self.active and 32 <= byte <= 126 and len(self.buffer) < 64:
+            elif self.active and 32 <= byte <= 126 and len(self.buffer) < 80:
                 self.buffer.append(byte)
             elif byte != 13:
                 self.active = False
@@ -43,19 +45,28 @@ class Status:
     now_ms: int
     faults: int
     revision: int
+    target_c: Optional[int] = None
+    thermal_phase: int = 0
 
     @property
     def elapsed(self):
         return ((self.now_ms - self.start_ms) & MASK32) / 1000
 
+    @property
+    def waiting_for_region(self):
+        return self.recording and self.thermal_phase == WAITING_FOR_REGION
+
     @classmethod
     def parse(cls, fields):
-        if len(fields) != 7 or fields[0] != "S":
+        if len(fields) not in (7, 9) or fields[0] != "S":
             raise ValueError("status")
-        values = [int(n, 16 if i == 4 else 10) for i, n in enumerate(fields[1:])]
+        values = [int(n, 16 if i == 4 else 10) for i, n in enumerate(fields[1:7])]
         if not all(0 <= n <= MASK32 for n in values) or values[1] not in (0, 1):
             raise ValueError("status values")
-        return cls(values[0], bool(values[1]), *values[2:])
+        target, phase = map(int, fields[7:]) if len(fields) == 9 else (0, 0)
+        if not 0 <= target <= 999 or not 0 <= phase <= WAITING_FOR_REGION:
+            raise ValueError("temperature stage")
+        return cls(values[0], bool(values[1]), *values[2:], target or None, phase)
 
 
 class Plan:
@@ -113,7 +124,10 @@ class Recording:
     def observe(self, status, stages):
         key = status.run, status.start_ms
         if not status.recording:
-            self.finish(f"板端故障 0x{status.faults:X}" if status.faults else "HMI 停止")
+            if status.faults:
+                self.finish(f"板端故障 0x{status.faults:X}")
+            else:
+                self.finish("温控程序完成" if status.thermal_phase == 3 else "HMI 停止")
             return False
         if self.file is not None and self.key == key:
             self.set_plan(stages)
@@ -142,10 +156,11 @@ class Recording:
             self.file.write(f"# {note}\n")
             self.file.flush()
 
-    def append(self, seconds, stats, source):
+    def append(self, seconds, stats, source, target=None):
         if self.file is None or seconds <= self.last_elapsed:
             return False
-        target = setpoint(self.stages, seconds)
+        if target is None:
+            target = setpoint(self.stages, seconds)
         temperatures = (target, *(stats if stats is not None else (None, None, None)))
         values = "\t".join("" if v is None else f"{v:.2f}" for v in temperatures)
         self.file.write(f"{seconds:.3f}\t{values}\t{source}\n")

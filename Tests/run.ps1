@@ -8,7 +8,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Keil project module check failed' }
     $includeArgs = @('-ICore/Inc', '-IDrivers/STM32G4xx_HAL_Driver/Inc',
         '-IDrivers/CMSIS/Device/ST/STM32G4xx/Include', '-IDrivers/CMSIS/Include')
-    $flags = @('-std=c99', '-DSTM32G474xx', '-DUSE_HAL_DRIVER', '-DIH_LOW_BUS_STARTUP=0', '-DIH_SAMPLE_REL_DELAY_NS=0', '-Wall', '-Wextra', '-Werror',
+    $flags = @('-std=c99', '-DSTM32G474xx', '-DUSE_HAL_DRIVER', '-DIH_LOW_BUS_STARTUP=0', '-DIH_SAMPLE_REL_DELAY_NS=0', '-DIH_TEMPERATURE_OUTER_LOOP=0', '-Wall', '-Wextra', '-Werror',
         '-Wno-pointer-to-int-cast', '-Wno-int-to-pointer-cast')
     & gcc @flags @includeArgs Tests/test_protocol_protection.c Core/Src/ih_protocol.c Core/Src/ih_protection.c -o tmp/test_protocol_protection.exe
     if ($LASTEXITCODE -ne 0) { throw 'Protocol test compilation failed' }
@@ -52,6 +52,14 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Low-bus first qualified sample acquisition test failed' }
     & ./tmp/test_app.exe ov_sources
     if ($LASTEXITCODE -ne 0) { throw 'OV limit mirror/source/frozen evidence test failed' }
+    & gcc @flags -UIH_TEMPERATURE_OUTER_LOOP @includeArgs Tests/test_app.c Core/Src/ih_protection.c Core/Src/ih_program.c Core/Src/ih_history.c Core/Src/ih_tracking.c Core/Src/ih_power.c Core/Src/ih_thermal_loop.c -o tmp/test_app_thermal.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Temperature cascade compilation failed' }
+    & ./tmp/test_app_thermal.exe temperature_cascade
+    if ($LASTEXITCODE -ne 0) { throw 'Temperature cascade start/coast/fault test failed' }
+    & gcc @flags @includeArgs Tests/test_thermal_loop.c Core/Src/ih_thermal_loop.c -o tmp/test_thermal_loop.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Thermal model test compilation failed' }
+    & ./tmp/test_thermal_loop.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Thermal controller/hold-time model test failed' }
     & gcc @flags @includeArgs Tests/test_pwm.c -o tmp/test_pwm.exe
     if ($LASTEXITCODE -ne 0) { throw 'PWM test compilation failed' }
     & ./tmp/test_pwm.exe
@@ -104,6 +112,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Vision protocol test compilation failed' }
     & ./tmp/test_vision.exe
     if ($LASTEXITCODE -ne 0) { throw 'Vision protocol tests failed' }
+    & gcc @flags -UIH_TEMPERATURE_OUTER_LOOP @includeArgs Tests/test_vision.c Core/Src/ih_vision.c Core/Src/ih_workpiece.c Core/Src/ih_uart.c Core/Src/ih_program.c Core/Src/ih_thermal_loop.c -o tmp/test_vision_thermal.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Temperature status protocol test compilation failed' }
+    & ./tmp/test_vision_thermal.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Temperature status protocol tests failed' }
     & python Tests/prepare_adc_config_test.py
     if ($LASTEXITCODE -ne 0) { throw 'ADC test source preparation failed' }
     & gcc @flags @includeArgs -O2 Tests/test_adc_config.c '-Wl,--image-base,0x400000' -o tmp/test_adc_config.exe

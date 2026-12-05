@@ -451,6 +451,11 @@
               <FilePath>../Core/Src/ih_power.c</FilePath>
             </File>
             <File>
+              <FileName>ih_thermal_loop.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Core/Src/ih_thermal_loop.c</FilePath>
+            </File>
+            <File>
               <FileName>ih_protection.c</FileName>
               <FileType>1</FileType>
               <FilePath>../Core/Src/ih_protection.c</FilePath>

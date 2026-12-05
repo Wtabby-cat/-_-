@@ -130,7 +130,7 @@ def constrain_to_straight_tube(gray, components):
     return filter_components(inside_hot.astype(np.uint8) * 255)
 
 
-def process_roi(preview, gray_source, roi, dark, straight_tube, keep_figures=True):
+def process_roi(preview, gray_source, roi, dark, straight_tube, keep_figures=True, require_tube=False):
     x, y, width, height = roi
     crop = np.s_[y:y + height, x:x + width]
     gray = gray8(gray_source[crop])
@@ -149,6 +149,8 @@ def process_roi(preview, gray_source, roi, dark, straight_tube, keep_figures=Tru
         constrained = constrain_to_straight_tube(255 - filtered if dark else filtered, hot_mask)
         if constrained is not None:
             hot_mask = constrained
+        elif require_tube:
+            hot_mask.fill(0)
         elif keep_figures:
             print("未拟合出可靠的管件边缘，使用连通域筛选结果。")
 

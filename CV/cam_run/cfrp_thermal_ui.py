@@ -32,6 +32,8 @@ def label(text, name=""):
 
 
 class ImageView(W.QLabel):
+    region_chosen = C.pyqtSignal(tuple)
+
     def __init__(self):
         super().__init__("等待红外热像")
         self.setObjectName("thermalView")
@@ -39,9 +41,14 @@ class ImageView(W.QLabel):
         self.setSizePolicy(W.QSizePolicy.Ignored, W.QSizePolicy.Expanding)
         self.setAlignment(C.Qt.AlignCenter)
         self.original = None
+        self.region = None
+        self.selecting = False
+        self.anchor = self.corner = None
 
     def clear_frame(self):
         self.original = None
+        self.region = None
+        self.select_region(False)
         self.setText("等待红外热像")
 
     def set_frame(self, rgb):
@@ -52,11 +59,92 @@ class ImageView(W.QLabel):
 
     def refresh(self):
         if self.original is not None:
-            self.setPixmap(self.original.scaled(self.size(), C.Qt.KeepAspectRatio, C.Qt.SmoothTransformation))
+            scale = self.devicePixelRatioF()
+            bounds = self.contentsRect().size()
+            pixels = C.QSize(int(bounds.width() * scale), int(bounds.height() * scale))
+            fitted = self.original.scaled(pixels, C.Qt.KeepAspectRatio, C.Qt.SmoothTransformation)
+            fitted.setDevicePixelRatio(scale)
+            self.setPixmap(fitted)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.refresh()
+
+    def frame_rect(self):
+        pixmap = self.pixmap()
+        if pixmap is None or pixmap.isNull():
+            return C.QRect()
+        size = pixmap.size() / pixmap.devicePixelRatioF()
+        return W.QStyle.alignedRect(self.layoutDirection(), self.alignment(), size, self.contentsRect())
+
+    def set_region(self, region):
+        if region != self.region:
+            self.region = region
+            self.update()
+
+    def select_region(self, enabled):
+        self.selecting = enabled
+        self.anchor = self.corner = None
+        self.setCursor(C.Qt.CrossCursor if enabled else C.Qt.ArrowCursor)
+        self.update()
+
+    def image_point(self, point):
+        rect = self.frame_rect()
+        x = round((point.x()-rect.x()) * self.original.width()/rect.width())
+        y = round((point.y()-rect.y()) * self.original.height()/rect.height())
+        return max(0, min(x, self.original.width())), max(0, min(y, self.original.height()))
+
+    def draft_region(self):
+        if self.anchor is None or self.corner is None:
+            return None
+        x, y = self.anchor
+        right, bottom = self.corner
+        return min(x, right), min(y, bottom), abs(right-x), abs(bottom-y)
+
+    def mousePressEvent(self, event):
+        if self.selecting and event.button() == C.Qt.LeftButton and self.frame_rect().contains(event.pos()):
+            self.anchor = self.corner = self.image_point(event.pos())
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self.anchor is not None:
+            self.corner = self.image_point(event.pos())
+            self.update()
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == C.Qt.LeftButton and self.anchor is not None:
+            self.corner = self.image_point(event.pos())
+            region = self.draft_region()
+            self.anchor = self.corner = None
+            if region[2] > 0 and region[3] > 0:
+                self.select_region(False)
+                self.region_chosen.emit(region)
+            self.update()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        draft = self.draft_region()
+        region = draft if draft is not None else self.region
+        rect = self.frame_rect()
+        if region is None or rect.isEmpty():
+            return
+        x, y, width, height = region
+        sx, sy = rect.width()/self.original.width(), rect.height()/self.original.height()
+        box = C.QRectF(rect.x()+x*sx, rect.y()+y*sy, width*sx, height*sy)
+        painter = G.QPainter(self)
+        painter.setClipRect(rect)
+        painter.setPen(G.QPen(G.QColor("#17222b"), 4))
+        painter.drawRect(box)
+        painter.setPen(G.QPen(G.QColor("#ffe278" if draft is not None else "#63ff8e"), 2))
+        painter.drawRect(box)
 
 
 class TemperatureChart(W.QWidget):
@@ -71,8 +159,8 @@ class TemperatureChart(W.QWidget):
         self.points.clear()
         self.update()
 
-    def append(self, elapsed, stats):
-        self.points.append((elapsed, stats))
+    def append(self, elapsed, stats, target=None):
+        self.points.append((elapsed, stats, target))
         self.update()
 
     def paintEvent(self, event):
@@ -86,9 +174,13 @@ class TemperatureChart(W.QWidget):
         span = (max(60, math.ceil((elapsed + 10)/30)*30) if self.points or self.running
                 else max(60, steps_end))
         temperatures = [float(t) for t, _ in self.stages]
-        for _, stats in self.points:
+        actual_targets = []
+        for seconds, stats, target in self.points:
             if stats is not None:
                 temperatures.append(stats[1])
+            if target is not None:
+                actual_targets.append((seconds, target))
+                temperatures.append(target)
         upper = max(20, 10*math.ceil((max(temperatures, default=80)+5)/10))
 
         def coords(seconds, degrees):
@@ -113,7 +205,18 @@ class TemperatureChart(W.QWidget):
         painter.drawText(C.QRectF(plot.left(), plot.bottom()+22, plot.width(), 18), C.Qt.AlignCenter, "时间 / s")
         painter.save()
         painter.setClipRect(plot)
-        if self.stages:
+        painter.setPen(G.QPen(G.QColor(SERIES[0][1]), 2, C.Qt.DashLine))
+        if actual_targets:
+            previous = actual_targets[0][1]
+            target = G.QPainterPath(coords(0, previous))
+            for seconds, temperature in actual_targets:
+                if temperature != previous:
+                    target.lineTo(coords(seconds, previous))
+                    target.lineTo(coords(seconds, temperature))
+                    previous = temperature
+            target.lineTo(coords(actual_targets[-1][0], previous))
+            painter.drawPath(target)
+        elif self.stages:
             target = G.QPainterPath(coords(0, self.stages[0][0]))
             start = 0
             for temperature, seconds in self.stages:
@@ -124,13 +227,12 @@ class TemperatureChart(W.QWidget):
                     break
             if start < span:
                 target.lineTo(coords(span, self.stages[-1][0]))
-            painter.setPen(G.QPen(G.QColor(SERIES[0][1]), 2, C.Qt.DashLine))
             painter.drawPath(target)
         for i, (_, color) in enumerate(SERIES[1:]):
             path = G.QPainterPath()
             previous = None
             last = None
-            for sec, stats in self.points:
+            for sec, stats, _ in self.points:
                 if stats is None:
                     previous = None
                     continue

@@ -6,7 +6,7 @@ typedef enum { POWER_OK, POWER_FEEDBACK, POWER_REVERSE, POWER_PWM, POWER_EXCESS,
 void Power_Init(void);
 int Power_Start(uint32_t now,float target_w,float limit_w);
 void Power_Stop(void);
-/* Reserved for the future temperature outer loop. Zero requests normal STOP. */
+/* Zero requests normal STOP. The application handles temporary thermal coasting. */
 int Power_SetTargetW(float watts);
 int Power_SetLimitW(float watts);
 float Power_TargetW(void);

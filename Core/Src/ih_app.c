@@ -9,6 +9,7 @@
 #include "ih_history.h"
 #include "ih_tracking.h"
 #include "ih_power.h"
+#include "ih_thermal_loop.h"
 #include <math.h>
 
 extern HRTIM_HandleTypeDef hhrtim1;
@@ -70,17 +71,30 @@ void App_EmergencyOff(void)
   MODIFY_REG(GPIOB->MODER, GPIO_MODER_MODE0, GPIO_MODER_MODE0_0);
   dbg_relay = 0U; dbg_pwm_en = 0U;
 }
-static void StopOutputs(void)
+static int HeatingActive(void)
+{ return state==IH_PRECHARGE || state==IH_RUNNING || state==IH_COAST || state==IH_WAIT_REGION; }
+
+static void StopBridge(void)
 {
-  History_Stop();
   Tracking_Stop();
   Power_Stop();
+#if IH_TEMPERATURE_OUTER_LOOP
+  Power_SetTargetW(0.0f);
+#endif
   /* Both normal STOP and heating faults preserve the NTC bypass. */
   DisableGate();
   Pwm_Cancel(); pwm_priming = 0U;
   HAL_HRTIM_WaveformOutputStop(&hhrtim1, IH_POWER_OUTPUTS);
   HAL_HRTIM_WaveformCountStop(&hhrtim1, IH_POWER_TIMERS);
   dbg_pwm_en = 0U;
+}
+static void StopOutputs(void)
+{
+  StopBridge();
+  History_Stop();
+#if IH_TEMPERATURE_OUTER_LOOP
+  ThermalLoop_Stop();
+#endif
 }
 static void CapturePhase(const Measurement *m)
 {
@@ -95,7 +109,7 @@ static void CapturePhase(const Measurement *m)
 }
 void App_Stop(void)
 {
-  if (state == IH_RUNNING || state == IH_PRECHARGE) elapsed_ms = HAL_GetTick() - start_tick;
+  if (HeatingActive()) elapsed_ms = HAL_GetTick() - start_tick;
   StopOutputs();
   uv_tracking = 0U;
   state = fault_mask ? IH_FAULT : IH_IDLE;
@@ -133,7 +147,7 @@ static void Trip(uint32_t faults)
     dbg_trip_bus_rank1_raw = m.bus_rank1_raw; dbg_trip_bus_rank2_raw = m.bus_rank2_raw;
     dbg_trip_bus_min_raw = m.bus_min_raw; dbg_trip_bus_max_raw = m.bus_max_raw;
     dbg_trip_bus_tick = m.bus_sample_tick;
-    dbg_trip_elapsed_ms = (state == IH_RUNNING || state == IH_PRECHARGE) ? HAL_GetTick() - start_tick : 0U;
+    dbg_trip_elapsed_ms = HeatingActive() ? HAL_GetTick() - start_tick : 0U;
   }
   fault_mask |= faults;
   App_Stop(); clear_tracking = 0U;
@@ -172,6 +186,54 @@ static int InputsReady(void)
          m.bus_v > (float)protection.uv && m.bus_v < (float)protection.ov &&
          PresentFaults(1U) == 0U;
 }
+#if IH_TEMPERATURE_OUTER_LOOP
+static uint32_t TemperatureFault(const WorkpieceTemperature *m, uint32_t now)
+{
+  if (!m->valid || !m->region_valid || now-m->sample_tick>=IH_WORKPIECE_STALE_MS)
+    return IH_FAULT_TEMP_LOST;
+  if (m->high_c>=(float)protection.ot3) return IH_FAULT_WORKPIECE_HOT;
+  return 0U;
+}
+
+static void TemperatureTask(void)
+{
+  Measurement m;
+  uint32_t now=HAL_GetTick(), fault;
+  float delivered_w=0.0f, request;
+  Measurement_Get(&m);
+  fault=TemperatureFault(&m.workpiece,now);
+  if (state==IH_WAIT_REGION) {
+    /* Use a new region packet from this START request. During the wait the
+     * bridge is off and no temperature/hold controller time has elapsed. */
+    if (fault==IH_FAULT_TEMP_LOST || (int32_t)(m.workpiece.sample_tick-start_tick)<=0) return;
+    if (!fault) {
+      ThermalLoop_Start(m.workpiece.mean_c,m.workpiece.sample_tick);
+      state=IH_COAST;
+    }
+  }
+  if (fault) { Trip(fault); return; }
+  if (dbg_pwm_en && m.compensated_power_valid && now-m.compensated_power_tick<IH_POWER_STALE_MS)
+    delivered_w=m.compensated_power_w;
+  if (!ThermalLoop_Update(m.workpiece.mean_c,m.workpiece.sample_tick,delivered_w)) {
+    Trip(IH_FAULT_TEMP_LOST); return;
+  }
+  request=ThermalLoop_PowerW();
+  if (ThermalLoop_Phase()==THERMAL_DONE) {
+    App_Stop();
+  } else if (request<=0.0f) {
+    /* A heating-only actuator can coast during the same run. Reacquire
+     * through the normal relay/prime/search path before switching again. */
+    if (state!=IH_COAST) { StopBridge(); state=IH_COAST; }
+  } else if (state==IH_COAST) {
+    if (request>=fminf(IH_THERMAL_RESTART_W,(float)Program_Get()->power_limit_w)) {
+      state=IH_PRECHARGE;
+      Tracking_Start(now);
+    }
+  } else if (state==IH_RUNNING && Power_TargetW()!=request) {
+    Power_SetTargetW(request);
+  }
+}
+#endif
 static uint32_t QualifyRunningUV(uint32_t faults)
 {
   Measurement m;
@@ -217,8 +279,13 @@ int App_Start(void)
   dbg_start_bus_v = m.bus_v; ++dbg_start_count;
   StopOutputs();
   start_tick = HAL_GetTick(); elapsed_ms = 0U;
+#if IH_TEMPERATURE_OUTER_LOOP
+  ThermalLoop_WaitForRegion(Program_Get());
+  state = IH_WAIT_REGION;
+#else
   state = IH_PRECHARGE;
   Tracking_Start(HAL_GetTick());
+#endif
   History_Start(HAL_GetTick());
   return 1;
 }
@@ -230,9 +297,16 @@ int App_StartSearch(uint32_t lo100,uint32_t hi100)
 }
 int App_ResetFault(void)
 {
-  if (state == IH_RUNNING || state == IH_PRECHARGE) return 0;
+  if (HeatingActive()) return 0;
   if (!InputsReady() || !Hmi_LinkHealthy() || !clear_tracking ||
       (uint32_t)(HAL_GetTick() - clear_since) < IH_RESET_STABLE_MS) return 0;
+#if IH_TEMPERATURE_OUTER_LOOP
+  if (fault_mask & (IH_FAULT_TEMP_LOST | IH_FAULT_WORKPIECE_HOT)) {
+    Measurement m;
+    Measurement_Get(&m);
+    if (TemperatureFault(&m.workpiece,HAL_GetTick())) return 0;
+  }
+#endif
   StopOutputs();
   /* Fault inputs stay armed. Only clear flags after the sources are inactive. */
   hhrtim1.Instance->sCommonRegs.ICR = HRTIM_ICR_FLT1C | HRTIM_ICR_FLT3C;
@@ -244,7 +318,7 @@ int App_ResetFault(void)
 }
 int App_SaveProtection(const ProtectionParams *params)
 {
-  if (state == IH_RUNNING || state == IH_PRECHARGE || !Protection_ParamsValid(params)) return 0;
+  if (HeatingActive() || !Protection_ParamsValid(params)) return 0;
   StopOutputs();
   if (!Settings_Save(params)) return 0;
   protection = *params;
@@ -262,6 +336,9 @@ void App_Init(void)
   if (!Pwm_Init()) Error_Handler();
   Tracking_Init();
   Power_Init();
+#if IH_TEMPERATURE_OUTER_LOOP
+  Power_SetTargetW(0.0f);
+#endif
   HAL_DAC_SetValue(&hdac1, DAC_CHANNEL_2, DAC_ALIGN_12B_R, IH_DAC_CODE(IH_HW_OVP_V));
   HAL_DAC_SetValue(&hdac4, DAC_CHANNEL_2, DAC_ALIGN_12B_R, IH_DAC_CODE(IH_HW_OCP_V));
   HAL_DAC_SetValue(&hdac1, DAC_CHANNEL_1, DAC_ALIGN_12B_R, IH_DAC_CODE(IH_ZC_THRESHOLD_V));
@@ -331,7 +408,7 @@ void App_Task(void)
     Measurement_Task();
     Power_SetLimitW((float)Program_Get()->power_limit_w);
   }
-  faults = PresentFaults((state == IH_RUNNING || state == IH_PRECHARGE) ? 1U : 0U);
+  faults = PresentFaults(state == IH_RUNNING || state == IH_PRECHARGE || state == IH_WAIT_REGION);
   /* A short comparator pulse must also remain visible via the HRTIM flags. */
   if (dbg_ovp_fault) faults |= IH_FAULT_OV;
   if (dbg_ocp_fault) faults |= IH_FAULT_OC;
@@ -352,6 +429,9 @@ void App_Task(void)
   if (InputsReady() && Hmi_LinkHealthy()) {
     if (!clear_tracking) { clear_tracking = 1U; clear_since = now; }
   } else clear_tracking = 0U;
+#if IH_TEMPERATURE_OUTER_LOOP
+  if (HeatingActive()) TemperatureTask();
+#endif
   if (state == IH_PRECHARGE) {
     Measurement_Get(&start_sample);
     /* Preserve the actual cause rather than relabelling OV/OC/UV as BUS. */
@@ -370,11 +450,16 @@ void App_Task(void)
             HAL_HRTIM_WaveformCountStart(&hhrtim1, IH_POWER_TIMERS) != HAL_OK) Error_Handler();
         pwm_priming = 1U; pwm_prime_tick = HAL_GetTick();
       } else if ((uint32_t)(now - pwm_prime_tick) >= IH_PWM_PRIME_MS) {
+#if IH_TEMPERATURE_OUTER_LOOP
+        const float startup_w=ThermalLoop_PowerW();
+#else
+        const float startup_w=IH_POWER_TARGET_W;
+#endif
         faults = PresentFaults(1U);
         if (dbg_ovp_fault) faults |= IH_FAULT_OV;
         if (dbg_ocp_fault) faults |= IH_FAULT_OC;
         if (faults != 0U) Trip(faults);
-        else if (!Power_Start(HAL_GetTick(),IH_POWER_TARGET_W,(float)Program_Get()->power_limit_w))
+        else if (!Power_Start(HAL_GetTick(),startup_w,(float)Program_Get()->power_limit_w))
           Trip(IH_FAULT_POWER);
         else {
           /* Waiting for the bus/relay may take seconds. Search/ramp timing
@@ -417,7 +502,7 @@ uint32_t App_Faults(void) { return fault_mask; }
 IhState App_State(void) { return state; }
 uint32_t App_ElapsedSeconds(void)
 {
-  return ((state == IH_RUNNING || state == IH_PRECHARGE) ? HAL_GetTick() - start_tick : elapsed_ms) / 1000U;
+  return (HeatingActive() ? HAL_GetTick() - start_tick : elapsed_ms) / 1000U;
 }
 uint32_t App_Frequency100(void)
 {

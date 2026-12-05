@@ -2,7 +2,7 @@
 #define IH_APP_H
 #include "ih_measurement.h"
 #include "ih_protection.h"
-typedef enum { IH_IDLE, IH_PRECHARGE, IH_RUNNING, IH_FAULT } IhState;
+typedef enum { IH_IDLE, IH_PRECHARGE, IH_RUNNING, IH_FAULT, IH_COAST, IH_WAIT_REGION } IhState;
 #define IH_START_PARAMS   (1UL << 0)
 #define IH_START_ADC      (1UL << 1)
 #define IH_START_BUS      (1UL << 2)

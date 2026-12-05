@@ -3,7 +3,7 @@
 #include <string.h>
 extern UART_HandleTypeDef huart2;
 #define WORK_RX_SIZE 256U
-#define WORK_TX_SIZE 64U
+#define WORK_TX_SIZE 80U
 static uint8_t tx_buffer[WORK_TX_SIZE];
 static volatile uint8_t rx_started, uart_bad, tx_busy;
 #if IH_WORKPIECE_UART_ENABLED

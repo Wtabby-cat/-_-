@@ -2,15 +2,20 @@
 #include "ih_config.h"
 #include "ih_program.h"
 #include "ih_workpiece.h"
+#include "ih_thermal_loop.h"
 #include <stdio.h>
 
 #if IH_WORKPIECE_UART_ENABLED
-#define FRAME_SIZE 64U
+#define FRAME_SIZE 80U
 static char input[FRAME_SIZE];
 static uint8_t used, reading;
 static uint32_t status_tick, last_run, last_faults;
 static uint32_t plan_tick, plan_revision;
 static uint8_t status_sent, last_recording, next_stage;
+#if IH_TEMPERATURE_OUTER_LOOP
+static ThermalPhase last_thermal_phase;
+static int32_t last_target;
+#endif
 
 static uint16_t Checksum(const char *data, uint8_t length)
 {
@@ -95,13 +100,29 @@ void Vision_Task(uint32_t now,uint32_t run_id,uint32_t start_tick,uint8_t record
   int len;
   uint32_t revision=Program_Revision();
   const HeatProgram *p=Program_Get();
+#if IH_TEMPERATURE_OUTER_LOOP
+  ThermalPhase thermal_phase=ThermalLoop_Phase();
+  int32_t target=ThermalLoop_TargetC();
+#endif
   if (!status_sent || last_run!=run_id || last_recording!=recording || last_faults!=faults ||
+#if IH_TEMPERATURE_OUTER_LOOP
+      last_thermal_phase!=thermal_phase || last_target!=target ||
+#endif
       now-status_tick>=200U) {
+#if IH_TEMPERATURE_OUTER_LOOP
+    len=snprintf(frame,sizeof(frame),"$S,%lu,%u,%lu,%lu,%lX,%lu,%ld,%u",
+                 (unsigned long)run_id,(unsigned)recording,(unsigned long)start_tick,
+                 (unsigned long)now,(unsigned long)faults,(unsigned long)revision,(long)target,(unsigned)thermal_phase);
+#else
     len=snprintf(frame,sizeof(frame),"$S,%lu,%u,%lu,%lu,%lX,%lu",
                  (unsigned long)run_id,(unsigned)recording,(unsigned long)start_tick,
                  (unsigned long)now,(unsigned long)faults,(unsigned long)revision);
+#endif
     if (Publish(frame,len)) {
       status_sent=1U; status_tick=now; last_run=run_id; last_recording=recording; last_faults=faults;
+#if IH_TEMPERATURE_OUTER_LOOP
+      last_thermal_phase=thermal_phase; last_target=target;
+#endif
     }
     return;
   }

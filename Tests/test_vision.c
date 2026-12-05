@@ -4,6 +4,7 @@
 #undef main
 #include "ih_program.h"
 #include "ih_vision.h"
+#include "ih_thermal_loop.h"
 
 static void inject(const char *packet)
 {
@@ -30,12 +31,30 @@ int main(void)
   Workpiece_Get(&t,tick);
   assert(t.region_valid && t.mean_c==80 && t.high_c==90 && t.low_c==70);
   tick=200;
+#if IH_TEMPERATURE_OUTER_LOOP
+  ThermalLoop_WaitForRegion(Program_Get());
+#endif
   Vision_Task(tick,1,100,1,0);
+#if IH_TEMPERATURE_OUTER_LOOP
+  expect_sent("$S,1,1,100,200,0,1,60,4*CAB2\n");
+#else
   expect_sent("$S,1,1,100,200,0,1*61E8\n");
+#endif
   Vision_Task(tick+1,1,100,1,0);
   expect_sent("$P,1,0,3,60,600*FBF4\n");
+#if IH_TEMPERATURE_OUTER_LOOP
+  ThermalLoop_Start(t.mean_c,t.sample_tick);
+  Vision_Task(220,1,100,1,0);
+  expect_sent("$S,1,1,100,220,0,1,60,1*3AA4\n");
+  ThermalLoop_Stop();
+  Vision_Task(300,1,100,0,0);
+  expect_sent("$S,1,0,100,300,0,1,0,0*265C\n");
+  Vision_Task(UINT32_MAX,UINT32_MAX,UINT32_MAX,0,UINT32_MAX);
+  expect_sent("$S,4294967295,0,4294967295,4294967295,FFFFFFFF,1,0,0*EC46\n");
+#else
   Vision_Task(300,1,100,0,0);
   expect_sent("$S,1,0,100,300,0,1*9CEA\n");
+#endif
   tick=100+IH_WORKPIECE_STALE_MS;
   Workpiece_Get(&t,tick); assert(!t.valid);
   inject("$T,-100,200,-500*6905\n");
