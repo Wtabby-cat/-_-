@@ -1,4 +1,4 @@
-"""Automatic heated-region analysis for live calibrated frames and individual files."""
+"""Heated-region analysis for calibrated, color-encoded, and offline frames."""
 
 from dataclasses import dataclass
 from datetime import datetime
@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 
 import fotric_recognition as ir
+from fotric_legend import image_area, region_pixels
 
 CV_ROOT = Path(__file__).resolve().parent.parent
 
@@ -20,6 +21,10 @@ class Analysis:
     source: str
     calibrated: bool
     region: Optional[Tuple[int, int, int, int]] = None
+    estimated: bool = False
+    at_scale_top: bool = False
+    # A preview is never a measurement for the controller or recorder.
+    preview_stats: Optional[Tuple[float, float, float]] = None
 
 
 def load_matrix(path):
@@ -42,19 +47,26 @@ def statistics(values):
     return None
 
 
-def analysis(frame, temperatures=None, colorbar=None, retain_figures=False, require_tube=False):
+def estimate_pixels(frame, pixels, colorbar):
+    values = ir.colorbar_values(frame, pixels, colorbar, interpolate=True)
+    if values.size >= max(9, 0.7 * len(pixels)):
+        return values
+    return np.array([], dtype=np.float32)
+
+
+def analysis(frame, temperatures=None, colorbar=None, retain_figures=False, require_tube=False, roi=None):
     h, w = frame.shape[:2]
     if min(h, w) < 16:
         raise ValueError("热像尺寸太小")
     if temperatures is not None and temperatures.shape != (h, w):
         raise ValueError("温度矩阵必须与热像逐像素对齐")
-    if colorbar is not None:
-        roi = ir.SAMPLE_ROI
-    else:
-        # Fixed camera, near-horizontal tube centered in the image. This crops
-        # out labels/fixtures before the original hot-region segmentation.
-        x, y = round(0.02*w), round(0.18*h)
-        roi = x, y, round(0.89*w), round(0.60*h)
+    if roi is None:
+        if colorbar is not None:
+            roi = ir.SAMPLE_ROI
+        else:
+            # Fixed camera and a near-horizontal tube centered in the image.
+            x, y = round(0.02*w), round(0.18*h)
+            roi = x, y, round(0.89*w), round(0.60*h)
     gray = temperatures if temperatures is not None else cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
     x, y, width, height = roi
     crop = np.s_[y:y + height, x:x + width]
@@ -67,7 +79,9 @@ def analysis(frame, temperatures=None, colorbar=None, retain_figures=False, requ
         source = "逐像素摄氏温度"
     elif colorbar is not None:
         if mask.any():
-            values = ir.colorbar_values(frame, frame[crop][mask], colorbar)
+            pixels = frame[crop][mask]
+            values = (estimate_pixels(frame, pixels, colorbar) if require_tube else
+                      ir.colorbar_values(frame, pixels, colorbar))
         source = "样图色标估算"
     else:
         source = "图片未包含温度数据"
@@ -79,19 +93,61 @@ def analysis(frame, temperatures=None, colorbar=None, retain_figures=False, requ
     return Analysis(frame, stats, source, temperatures is not None, region), figures
 
 
-def live_analysis(frame, temperatures=None, selection=None):
+def live_analysis(frame, temperatures=None, selection=None, colorbar=None):
+    if temperatures is None and colorbar is not None:
+        return estimate_live(frame, selection, colorbar)
     if selection is not None:
         shape, region = selection
         x, y, width, height = region
         if shape != frame.shape[:2]:
             return Analysis(frame, None, "画面尺寸已变化，请重新框选", temperatures is not None)
         if temperatures is None:
-            return Analysis(frame, None, "手动框选 · RTSP 无实测温度", False, region)
+            return Analysis(frame, None, "手动框选 · 当前帧色标未读出", False, region)
         values = temperatures[y:y+height, x:x+width]
         return Analysis(frame, statistics(values), "逐像素摄氏温度 · 手动框选", True, region)
     if temperatures is None:
-        return Analysis(frame, None, "RTSP 热像画面", False)
+        return Analysis(frame, None, "RTSP 热像 · 当前帧色标未读出", False)
     return analysis(frame, temperatures, require_tube=True)[0]
+
+
+def estimate_live(frame, selection, colorbar):
+    low, high = colorbar[-2:]
+    source = f"RTSP 色标估算 · {low:.1f}～{high:.1f} °C"
+    if selection is None:
+        h, w = frame.shape[:2]
+        area = image_area(frame.shape, (round(.02*w), round(.18*h), round(.89*w), round(.60*h)))
+        result, _ = analysis(frame, colorbar=colorbar, require_tube=True, roi=area)
+        if result.stats is None:
+            # Do not silently change the feedback region to the background
+            # when a close-up lacks both pipe edges.
+            pixels = region_pixels(frame, (0, 0, w, h))
+            preview = statistics(estimate_pixels(frame, pixels, colorbar))
+            source = ("全画面色标估算 · 仅预览，请框选管件" if preview else
+                      "已读到色标 · 未找到可测温的管件区域，请手动框选")
+            return Analysis(frame, None, source, False, estimated=True, preview_stats=preview)
+        return Analysis(frame, result.stats, source, False, result.region, estimated=True)
+    shape, region = selection
+    if shape != frame.shape[:2]:
+        return Analysis(frame, None, "画面尺寸已变化，请重新框选", False, estimated=True)
+    pixels = region_pixels(frame, region)
+    if not len(pixels):
+        return Analysis(frame, None, "选区落在色标或叠字区域，请重新框选", False, region, estimated=True)
+    nearest, distance = ir.colorbar_values(frame, pixels, colorbar, interpolate=True, with_distance=True)
+    values = nearest[distance <= ir.MAX_LAB_DISTANCE]
+    required = 0.7 * len(pixels)
+    if values.size < required:
+        # Motion compression can shift a patch away from the color strip.
+        # Never use the wider display tolerance for feedback or logging.
+        approximate = nearest[distance <= 18]
+        if approximate.size >= required:
+            source = "框内颜色偏差较大 · 仅预览，未反馈"
+            return Analysis(frame, None, source, False, region, estimated=True, preview_stats=statistics(approximate))
+        return Analysis(frame, None, "已读到色标 · 框内颜色与色带匹配不足", False, region, estimated=True)
+    if values.size < 9 or min(region[2:]) < 3:
+        source = "小选区色标估算 · 仅预览，请扩大选区"
+        return Analysis(frame, None, source, False, region, estimated=True, preview_stats=statistics(values))
+    at_top = bool(np.mean(values >= high-.01*(high-low)) >= .60)
+    return Analysis(frame, statistics(values), source, False, region, estimated=True, at_scale_top=at_top)
 
 
 def render(temperatures):

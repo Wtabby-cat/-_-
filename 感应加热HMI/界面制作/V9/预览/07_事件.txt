@@ -107,7 +107,7 @@ covx editval,tValue.txt,0,0
 if(field==1)
 {
 tParam.txt="功率上限 / W"
-tRange.txt="输入范围：1 至 9999"
+tRange.txt="输入范围：1 至 300"
 }
 if(field==2)
 {

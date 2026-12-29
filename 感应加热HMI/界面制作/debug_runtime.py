@@ -56,9 +56,6 @@ def install(pages,g,windows,rgb,draw,blue,green,teal):
     save['code']=save['code'].replace('tFoot.txt="参数已暂存；尚未下发主控"','cmd=4\r\ntFoot.txt="参数已暂存"')
     obj(pages[5],'bReset')['code']='cmd=6'
     obj(pages[5],'bAck')['code']='\r\n'.join(['cmd=7']+[f'if(as{i}==1)\r\n{{\r\nas{i}=2\r\n}}' for i in range(ALARM_ROWS)]+['dirty=1'])
-    # Stage configuration changes do not forge measured stage feedback.
-    for name in ['bAdd','bRemove']:
-        o=obj(pages[1],name);o['code']=o['code'].replace('stage=0\r\ndone=0\r\n','')
     ingest=['if(runId!=seenRun)','{','seenRun=runId','clearPlot=1','}',
             'if(clearPlot==1)','{','clearPlot=0','frozen=0','follow=1','dirty=1']
     for pair in windows.values():

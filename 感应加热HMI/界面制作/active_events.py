@@ -16,16 +16,12 @@ def install_events(pages, params):
     for pid,name in [(1,'bApply'),(3,'bApply'),(4,'bLock')]:
         item(pid,name)['code']+='else\r\n{\r\ntFoot.txt="请停止加热后操作"\r\n}'
     item(5,'bSave')['code']+='else\r\n{\r\ntFoot.txt="请停止加热后操作"\r\n}'
-    item(1,'bAdd')['code']+='else\r\n{\r\ntFoot.txt="运行中或已达12段，不能插入"\r\n}'
-    item(1,'bRemove')['code']+='else\r\n{\r\ntFoot.txt="运行中或仅剩1段，不能删除"\r\n}'
-    for name,tip in [('bAdd','已插入温段'),('bRemove','已删除温段')]:
-        o=item(1,name);o['code']=o['code'].replace('click bTable,0',f'click bTable,0\r\ntFoot.txt="{tip}"')
     for index in range(3):
         item(1,'bOpt'+str(index))['code']+='\r\ntFoot.txt="算法已暂选；闭环尚未启用"'
     # These mutations do not go through the keypad. Notify the MCU too, so
     # a pending multi-get profile cannot mix fields from different edits.
     # Field 0 is a profile-structure/mode edit, never a numeric parameter.
-    for name in ['bAdd','bRemove','bOpt0','bOpt1','bOpt2']:
+    for name in ['bAdd','bOpt0','bOpt1','bOpt2']:
         o=item(1,name)
         variable='mode' if name.startswith('bOpt') else 'nseg'
         notice=f'printh A5 5A 02 01 00\r\nprints {variable},4\r\nprinth FF FF FF'

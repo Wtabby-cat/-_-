@@ -526,7 +526,7 @@ tFoot.txt="禁止启动：谐振采样无效"
 }
 if(msgCode==4)
 {
-tFoot.txt="禁止启动：母线采样无效"
+tFoot.txt="母线采样无效或超出管件启动范围 25-30 V"
 }
 if(msgCode==5)
 {
@@ -672,7 +672,7 @@ tFoot.txt="设置已应用"
 }
 if(msgCode==35)
 {
-tFoot.txt="应用失败，请检查参数与运行状态"
+tFoot.txt="温段未应用，请核对40和30度两段并重新应用"
 }
 if(msgCode==36)
 {
@@ -680,7 +680,7 @@ tFoot.txt="正在读取搜频上下限"
 }
 if(msgCode==37)
 {
-tFoot.txt="搜频范围须在11至40kHz内"
+tFoot.txt="管件搜频下限11-30，上限31-40 kHz"
 }
 if(msgCode==38)
 {
@@ -1218,7 +1218,7 @@ tFoot.txt="禁止启动：谐振采样无效"
 }
 if(msgCode==4)
 {
-tFoot.txt="禁止启动：母线采样无效"
+tFoot.txt="母线采样无效或超出管件启动范围 25-30 V"
 }
 if(msgCode==5)
 {
@@ -1364,7 +1364,7 @@ tFoot.txt="设置已应用"
 }
 if(msgCode==35)
 {
-tFoot.txt="应用失败，请检查参数与运行状态"
+tFoot.txt="温段未应用，请核对40和30度两段并重新应用"
 }
 if(msgCode==36)
 {
@@ -1372,7 +1372,7 @@ tFoot.txt="正在读取搜频上下限"
 }
 if(msgCode==37)
 {
-tFoot.txt="搜频范围须在11至40kHz内"
+tFoot.txt="管件搜频下限11-30，上限31-40 kHz"
 }
 if(msgCode==38)
 {
@@ -2131,7 +2131,7 @@ tFoot.txt="禁止启动：谐振采样无效"
 }
 if(msgCode==4)
 {
-tFoot.txt="禁止启动：母线采样无效"
+tFoot.txt="母线采样无效或超出管件启动范围 25-30 V"
 }
 if(msgCode==5)
 {
@@ -2277,7 +2277,7 @@ tFoot.txt="设置已应用"
 }
 if(msgCode==35)
 {
-tFoot.txt="应用失败，请检查参数与运行状态"
+tFoot.txt="温段未应用，请核对40和30度两段并重新应用"
 }
 if(msgCode==36)
 {
@@ -2285,7 +2285,7 @@ tFoot.txt="正在读取搜频上下限"
 }
 if(msgCode==37)
 {
-tFoot.txt="搜频范围须在11至40kHz内"
+tFoot.txt="管件搜频下限11-30，上限31-40 kHz"
 }
 if(msgCode==38)
 {

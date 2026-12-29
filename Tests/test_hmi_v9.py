@@ -245,20 +245,40 @@ rt.g.update(field=30,backpg=4,editval=900,editmin=0,editmax=86399)
 rt.click('bOK'); assert rt.g['follow']==0 and rt.g['ffrom']==900
 rt.g.update(lastSec=1200,dirty=1); rt.tick(); assert rt.g['ffrom']==900 and rt.g['fto']==1140
 rt.click('bLive'); assert rt.g['ffrom']==0 and rt.g['fto']==1260
-# Three temperature traces come only from region statistics; invalid gaps break
-# a line instead of drawing a false zero or bridging missing data.
-rt.g.update(lastSec=3,tfrom=0,tto=600,frozen=0,follow=0)
-rt.enter(2); rt.drawing.clear()
-rt.g.update(plotPage=2,plotEpoch=rt.g['curveEpoch'],plotRun=1,plotYLo=0,plotYHi=1500,plotReset=1,plotStart=0,plotCount=4)
-ys=[(70,50,80),(70,255,255),(70,60,90),(70,70,100)]
-for i,(a,b,c) in enumerate(ys): rt.g[f'cv{i}']=((0 if i==0 else 1)<<24)|a|(b<<8)|(c<<16)
-rt.execute(['click bCurve,0'])
+# Each HMI page connects endpoints up to three seconds apart across an
+# invalid sample, including when the missing run spans two UART packets.
 mean_color=((0x00>>3)<<11)|((0xa1>>2)<<5)|(0x91>>3)
-mean_lines=[a for k,a in rt.drawing if k=='line' and a[-1]==mean_color]
-assert len(mean_lines)==3
-assert mean_lines[1][0:2]==mean_lines[1][2:4], 'first valid point after a gap must not connect backwards'
-assert mean_lines[2][1]==256 and mean_lines[2][3]==246
-assert not any(a[-1]==0x8b5cf6 for k,a in rt.drawing if k=='line')
+high_color=((0xff>>3)<<11)|((0x7c>>2)<<5)|(0x43>>3)
+teal_color=((0x00>>3)<<11)|((0x5c>>2)<<5)|(0x65>>3)
+rt.g.update(lastSec=21,tfrom=0,tto=60,pfrom=0,pto=60,ffrom=0,fto=60,
+            afrom=0,ato=60,frozen=0,follow=0)
+
+def render_packet(page_id, axis, base, samples, reset):
+    rt.g.update(plotPage=page_id,plotEpoch=rt.g['curveEpoch'],plotRun=rt.g['runId'],
+                plotYLo=axis[0],plotYHi=axis[1],plotReset=reset,plotStart=base,plotCount=len(samples))
+    for i,(second,height) in enumerate(samples):
+        a,b,c = (70,height,height+10 if height<255 else 255) if page_id==2 else (height,255,255)
+        rt.g[f'cv{i}']=((second-base)<<24)|a|(b<<8)|(c<<16)
+        base=second
+    rt.execute(['click bCurve,0'])
+
+
+rt.g.update(nseg=3,tg3=120,plim=50)
+for pid,axis,width,colors in ((2,(0,1500),480,(mean_color, high_color)),
+                              (3,(0,50),460,(teal_color,)),
+                              (4,(1500,4000),460,(mean_color,)),
+                              (6,(-100,900),460,(teal_color,))):
+    rt.enter(pid); rt.drawing.clear()
+    render_packet(pid,axis,0,[(0,50),(1,255),(2,255)],1)
+    render_packet(pid,axis,2,[(3,60),(4,255),(6,255),(7,70),(20,70),(21,80)],0)
+    x0,x3,x7,x20,x21 = [60+seconds*width//60 for seconds in (0,3,7,20,21)]
+    for color in colors:
+        strokes=[a for kind,a in rt.drawing if kind=='line' and a[-1]==color]
+        assert [(a[0],a[2]) for a in strokes]==[(x0,x0),(x0,x3),(x7,x7),(x7,x20),(x20,x21)], (pid,strokes)
+        assert strokes[1][1] - strokes[1][3] == 10
+
+rt.enter(2)
+assert text('ltLow')=='区域最低' and not any(a[-1]==0x8b5cf6 for k,a in rt.drawing if k=='line')
 rt.g.update(dirty=1); before=len(rt.drawing); rt.tick(); assert len(rt.drawing)==before
 # Axes use the active stage targets, configured power ceiling and search bounds.
 rt.g.update(nseg=2,tg1=60,tg2=170,tg3=900)
@@ -306,21 +326,23 @@ for phase, expected in ((0,'0.0'),(123,'12.3'),(-100,'-10.0'),(-101,'-10.1'),
     assert text('tInfo')==('超出-10°至90°曲线范围' if phase < -100 or phase > 900 else '电压超前电流为正')
 submit(3,0,phase10=123)
 assert text('tAngle')=='--' and text('tInfo')=='等待有效相位'
-# Phase replay preserves gaps instead of connecting across invalid samples.
+# Phase replay leaves a gap when the neighboring valid points are four seconds apart.
 rt.g.update(plotPage=6,plotEpoch=rt.g['curveEpoch'],plotRun=rt.g['runId'],
-            plotYLo=-100,plotYHi=900,plotReset=1,plotStart=0,plotCount=4)
-for i,h in enumerate((100,255,70,80)):
+            plotYLo=-100,plotYHi=900,plotReset=1,plotStart=0,plotCount=6)
+for i,h in enumerate((100,255,255,255,70,80)):
     rt.g[f'cv{i}']=((0 if i==0 else 1)<<24)|h|(255<<8)|(255<<16)
 rt.drawing.clear(); rt.execute(['click bCurve,0'])
 phase_lines=[a for k,a in rt.drawing if k=='line' and a[-1]==((0x00>>3)<<11 | (0x5c>>2)<<5 | (0x65>>3))]
 assert len(phase_lines)==3 and phase_lines[1][0:2]==phase_lines[1][2:4]
 rt.g.update(run=0); rt.enter(0); rt.tx.clear(); rt.click('bStart')
 assert bytes([0xA5,0x5A,1,0,1,255,255,255]) in rt.tx
+rt.g.update(nseg=3,tg1=40,hd1=60,tg2=120,hd2=300,tg3=30,hd3=30,mode=2,plim=45)
 rt.enter(1); rt.tx.clear(); rt.click('bAdd')
+assert [rt.g[k] for k in ('nseg','tg1','hd1','tg2','hd2','mode','plim')]==[2,40,60,30,30,2,45]
 assert bytes([0xA5,0x5A,2,1,0]) in rt.tx
 rt.click('bMode'); rt.tx.clear(); rt.click('bOpt1')
 assert bytes([0xA5,0x5A,2,1,0,1,0,0,0,255,255,255]) in rt.tx
-assert (g['hd1'],g['hd2'],g['hd3'])==(600,1800,3600)
+assert (g['hd1'],g['hd2'],g['hd3'])==(60,30,30)
 assert (g['tto'],g['pto'],g['fto'],g['ato'])==(600,600,60,60)
 assert len(g)<256, 'history must live in MCU RAM, not thousands of HMI globals'
 print('PASS: Chinese layouts, 0.01 W display, source validity, actual MCU replay, gaps, epoch rejection, freeze and expanding/manual time windows')

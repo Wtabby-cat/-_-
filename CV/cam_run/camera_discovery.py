@@ -1,9 +1,13 @@
 """Discover ONVIF cameras on the local IPv4 links and choose a video stream."""
 
+from base64 import b64encode
 from dataclasses import dataclass
 from http.client import HTTPConnection, HTTPSConnection, HTTPException
+from ipaddress import IPv4Address, IPv4Interface
 import select
 import socket
+import subprocess
+import sys
 import time
 from urllib.parse import unquote, urlsplit, urlunsplit
 from uuid import uuid4
@@ -20,6 +24,9 @@ DEVICE = "http://www.onvif.org/ver10/device/wsdl"
 MEDIA = "http://www.onvif.org/ver10/media/wsdl"
 SCHEMA = "http://www.onvif.org/ver10/schema"
 MULTICAST = ("239.255.255.250", 3702)
+FOTRIC_ADDRESS = IPv4Address("192.168.1.100")
+DIRECT_ADDRESS = IPv4Interface("192.168.1.200/24")
+FOTRIC_SERVICE = f"http://{FOTRIC_ADDRESS}:12080/onvif/device_service"
 
 
 @dataclass(frozen=True)
@@ -66,14 +73,64 @@ def probe_cameras(packet, ip):
                 continue
 
 
-def discover_cameras():
-    links = set()
+def ipv4_links():
     for nic in N.QNetworkInterface.allInterfaces():
         flags = nic.flags()
-        if not flags & N.QNetworkInterface.IsUp or flags & N.QNetworkInterface.IsLoopBack:
+        if not (flags & N.QNetworkInterface.IsUp and flags & N.QNetworkInterface.IsRunning):
             continue
-        links.update(entry.ip().toString() for entry in nic.addressEntries()
-                     if entry.ip().protocol() == N.QAbstractSocket.IPv4Protocol)
+        if flags & N.QNetworkInterface.IsLoopBack:
+            continue
+        addresses = tuple(IPv4Interface(f"{entry.ip().toString()}/{entry.prefixLength()}")
+                          for entry in nic.addressEntries()
+                          if entry.ip().protocol() == N.QAbstractSocket.IPv4Protocol and entry.prefixLength() > 0)
+        yield nic, addresses
+
+
+def direct_link_candidate():
+    if sys.platform != "win32":
+        return None
+    links = list(ipv4_links())
+    if any(FOTRIC_ADDRESS in address.network for _, addresses in links for address in addresses):
+        return None
+    candidates = [nic for nic, addresses in links if nic.type() == N.QNetworkInterface.Ethernet
+                  and all(address.ip.is_link_local for address in addresses)]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def configure_direct_link(interface_index):
+    index = int(interface_index)
+    # Recheck the Windows adapter after elevation in case it was unplugged or
+    # reconfigured while the dialog was open. Add an address, with no gateway.
+    command = f"""
+$ErrorActionPreference = 'Stop'
+try {{
+    $nic = Get-NetAdapter -InterfaceIndex {index} -ErrorAction SilentlyContinue
+    if (!$nic -or !$nic.HardwareInterface -or $nic.Status -ne 'Up' -or $nic.MediaType -ne '802.3') {{ exit 11 }}
+    $addresses = @(Get-NetIPAddress -AddressFamily IPv4 -InterfaceIndex {index} -ErrorAction SilentlyContinue)
+    if ($addresses.IPAddress -contains '{DIRECT_ADDRESS.ip}') {{ exit 0 }}
+    if (($addresses | Where-Object IPAddress -NotLike '169.254.*') -or
+        (Get-NetRoute -InterfaceIndex {index} -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue) -or
+        (Get-NetRoute -DestinationPrefix '{DIRECT_ADDRESS.network}' -ErrorAction SilentlyContinue)) {{ exit 12 }}
+    New-NetIPAddress -InterfaceIndex {index} -IPAddress '{DIRECT_ADDRESS.ip}' -PrefixLength {DIRECT_ADDRESS.network.prefixlen} | Out-Null
+    exit 0
+}} catch {{ exit 13 }}
+"""
+    encoded = b64encode(command.encode("utf-16-le")).decode("ascii")
+    launcher = ("try { $p = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -Verb RunAs "
+                "-WindowStyle Hidden -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand',"
+                f"'{encoded}' -Wait -PassThru; exit $p.ExitCode }} catch {{ exit 14 }}")
+    result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", launcher],
+                            creationflags=subprocess.CREATE_NO_WINDOW).returncode
+    if result:
+        errors = {11: "直连网口已断开或发生变化，请重新搜索。",
+                  12: "网口已有其他地址，或电脑已有 192.168.1 网段。请核对接线后重新搜索。",
+                  14: "Windows 未授予管理员权限，直连网口尚未配置。"}
+        raise ValueError(errors.get(result, "Windows 未能为直连网口添加 IPv4 地址。"))
+
+
+def discover_cameras():
+    addresses = {address for _, entries in ipv4_links() for address in entries}
+    links = {str(address.ip) for address in addresses}
 
     sockets, cameras = [], {}
     try:
@@ -110,13 +167,25 @@ def discover_cameras():
     finally:
         for receiver in sockets:
             receiver.close()
+    # A direct link can carry ONVIF/RTSP even when the discovery multicast
+    # reply is blocked. Probe only the documented FOTRIC address and service.
+    default_ip = str(FOTRIC_ADDRESS)
+    if default_ip not in cameras and any(FOTRIC_ADDRESS in address.network for address in addresses):
+        try:
+            info = request(FOTRIC_SERVICE, DEVICE, "GetDeviceInformation", timeout=0.6)
+            manufacturer = info.findtext(f".//{{{DEVICE}}}Manufacturer", "")
+            model = info.findtext(f".//{{{DEVICE}}}Model", "")
+            if "fotric" in f"{manufacturer} {model}".casefold() or model.upper() == "628C":
+                cameras[default_ip] = Camera(model or manufacturer, default_ip, FOTRIC_SERVICE)
+        except (OSError, ValueError, HTTPException, XML.ParseError):
+            pass
     return sorted(cameras.values(), key=lambda camera: (camera.name.casefold(), socket.inet_aton(camera.ip)))
 
 
-def request(url, namespace, action, body=""):
+def request(url, namespace, action, body="", timeout=2):
     target = urlsplit(url)
     transport = HTTPSConnection if target.scheme == "https" else HTTPConnection
-    connection = transport(target.hostname, target.port, timeout=2)
+    connection = transport(target.hostname, target.port, timeout=timeout)
     xml = (f'<s:Envelope xmlns:s="{SOAP}" xmlns:v="{namespace}" xmlns:t="{SCHEMA}">'
            f'<s:Body><v:{action}>{body}</v:{action}></s:Body></s:Envelope>').encode()
     headers = {"Content-Type": f'application/soap+xml; charset=utf-8; action="{namespace}/{action}"',
@@ -184,15 +253,21 @@ class CameraDialog(W.QDialog):
         self.cameras = W.QComboBox()
         self.status = W.QLabel()
         self.status.setWordWrap(True)
+        self.retry_search = C.QTimer(self, interval=1600, singleShot=True)
+        self.retry_search.timeout.connect(self.search)
+        self.finished.connect(self.retry_search.stop)
         self.connect_button = W.QPushButton("连接", clicked=self.connect_camera)
         self.connect_button.setDefault(True)
         self.search_button = W.QPushButton("重新搜索", clicked=self.search)
+        self.direct_button = W.QPushButton("配置直连网口", clicked=self.configure_direct)
+        self.direct_button.hide()
         manual_button = W.QPushButton("手动输入", clicked=self.use_manual)
         cancel_button = W.QPushButton("取消", clicked=self.reject)
-        for button in (manual_button, cancel_button, self.search_button):
+        for button in (manual_button, cancel_button, self.search_button, self.direct_button):
             button.setAutoDefault(False)
         buttons = W.QHBoxLayout()
         buttons.addWidget(manual_button)
+        buttons.addWidget(self.direct_button)
         buttons.addStretch()
         buttons.addWidget(self.search_button)
         buttons.addWidget(cancel_button)
@@ -204,8 +279,9 @@ class CameraDialog(W.QDialog):
         self.search()
 
     def start_task(self, operation, finished, message):
+        self.retry_search.stop()
         self.status.setText(message)
-        for widget in (self.cameras, self.search_button, self.connect_button):
+        for widget in (self.cameras, self.search_button, self.connect_button, self.direct_button):
             widget.setEnabled(False)
         task = CameraTask(operation)
         task.signals.done.connect(finished)
@@ -217,13 +293,46 @@ class CameraDialog(W.QDialog):
 
     @C.pyqtSlot(object, str)
     def show_cameras(self, cameras, error):
+        if not self.isVisible():
+            return
         for camera in cameras or ():
             self.cameras.addItem(f"{camera.name} · {camera.ip}", camera)
         self.cameras.setEnabled(bool(cameras))
         self.connect_button.setEnabled(bool(cameras))
         self.search_button.setEnabled(True)
-        self.status.setText(error or (f"找到 {len(cameras)} 台相机，请选择要连接的设备。" if cameras else
-                                     "未找到相机，请确认网线已连接、电脑与相机在同一网段。"))
+        direct = direct_link_candidate() if not cameras else None
+        self.direct_button.setVisible(direct is not None)
+        self.direct_button.setEnabled(direct is not None)
+        if cameras and len(cameras) == 1:
+            self.connect_camera()
+        elif cameras:
+            self.status.setText(f"找到 {len(cameras)} 台相机，请选择要连接的设备。")
+        elif direct is not None:
+            self.status.setText(f"未找到相机。{direct.humanReadableName()}尚未配置到 FOTRIC 网段。"
+                                f"网线直连时可为该网口添加 {DIRECT_ADDRESS.ip}。")
+        else:
+            self.status.setText(error or "未找到相机，正在重试。请确认相机已开机且网线已接好。")
+            self.retry_search.start()
+
+    def configure_direct(self):
+        direct = direct_link_candidate()
+        if direct is None:
+            self.search()
+            return
+        index = direct.index()
+        self.start_task(lambda: configure_direct_link(index), self.direct_configured,
+                        f"正在配置 {direct.humanReadableName()}，请确认 Windows 管理员提示…")
+
+    @C.pyqtSlot(object, str)
+    def direct_configured(self, _result, error):
+        if not self.isVisible():
+            return
+        if error:
+            self.status.setText(error)
+            self.direct_button.setEnabled(True)
+            self.search_button.setEnabled(True)
+        else:
+            self.search()
 
     def connect_camera(self):
         camera = self.cameras.currentData()
@@ -232,6 +341,8 @@ class CameraDialog(W.QDialog):
 
     @C.pyqtSlot(object, str)
     def open_stream(self, url, error):
+        if not self.isVisible():
+            return
         if url:
             self.url = url
             self.accept()

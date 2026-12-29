@@ -66,6 +66,16 @@ static Measurement acquire_sine(float degrees, int dc_i, int dc_v, int reverse, 
   HAL_ADC_ConvHalfCpltCallback(&hadc1); HAL_ADC_ConvCpltCallback(&hadc1);
   ++tick; Measurement_Task(); Measurement_Get(&m); return m;
 }
+static uint32_t trace_word(unsigned slot,unsigned part)
+{
+  unsigned j;
+  uint32_t value=0;
+  for(j=0;j<4;j++) {
+    uint32_t p=phase_pairs[slot*8U+4U*part+j];
+    value|=(((p>>12)&15U)|((p>>24)&240U))<<(8U*j);
+  }
+  return value;
+}
 int main(void)
 {
   ADC_TypeDef regs1={0},regs2={0};
@@ -137,7 +147,7 @@ int main(void)
       uint32_t saved_clock[IH_PHASE_CLOCK_WORDS];
       assert(saved_sequence==m.phase_sequence);
       for(j=0;j<IH_PHASE_SAMPLES;++j) {
-        assert(dbg_phase_pairs[j]==phase_pairs[j]);
+        assert(dbg_phase_pairs[j]==(phase_pairs[j]&ADC_PAIR_MASK));
         saved_pairs[j]=dbg_phase_pairs[j];
       }
       for(j=0;j<IH_PHASE_CLOCK_WORDS;++j) {
@@ -153,7 +163,7 @@ int main(void)
       Measurement_SetPhaseDiagnosticsFrozen(0U);
       m=acquire_sine(25,1800,2200,0,200);
       assert(dbg_phase_pairs_sequence==m.phase_sequence && dbg_phase_pairs_sequence!=saved_sequence);
-      for(j=0;j<IH_PHASE_SAMPLES;++j) assert(dbg_phase_pairs[j]==phase_pairs[j]);
+      for(j=0;j<IH_PHASE_SAMPLES;++j) assert(dbg_phase_pairs[j]==(phase_pairs[j]&ADC_PAIR_MASK));
       for(j=0;j<IH_PHASE_CLOCK_WORDS;++j) assert(dbg_phase_clock[j]==phase_clock[j]);
     }
     m=acquire_sine(25,200,2200,0,200); assert(!m.phase_valid && m.adc_clipped);
@@ -204,6 +214,55 @@ int main(void)
     assert(m.phase_valid==IH_CURRENT_SENSOR_CONNECTED && fabsf(m.phase_deg-25.0f)<5.0f);
     assert(dbg_phase_quality_v>0.35f && dbg_phase_quality_v<0.70f);
     assert(fabsf(acosf(m.power_factor)*57.2957795f-m.phase_deg)>10.0f);
+  }
+  {
+    DMA_HandleTypeDef dma={0};
+    DMA_Channel_TypeDef channel={0};
+    unsigned j,ri,rv,seq=dbg_phase_samples,restarts=dbg_phase_dma_restarts;
+    uint32_t first,second;
+    FILE *f=fopen("Tests/fixtures/ct_20261229_145202.csv","r");
+    assert(f);
+    for(j=0;j<IH_ADC_BUF_SIZE;j++) {
+      assert(fscanf(f,"%u,%u",&ri,&rv)==2 && ri<4096U && rv<4096U);
+      dma_buffer[j]=ri|(rv<<16);
+    }
+    fclose(f);
+    dma.Instance=&channel; hadc1.DMA_Handle=&dma;
+    Measurement_SetFrequency(4000);
+    Measurement_SetPhaseDiagnosticsFrozen(0);
+    /* Repeated half and DMA already writing the reported half. Neither
+     * may be published as a completed phase window. */
+    channel.CNDTR=125;
+    HAL_ADC_ConvHalfCpltCallback(&hadc1);
+    HAL_ADC_ConvHalfCpltCallback(&hadc1);
+    HAL_ADC_ConvCpltCallback(&hadc1);
+    ++tick; Measurement_Task();
+    assert(dbg_phase_dma_restarts==restarts+2 && dbg_phase_samples==seq);
+    assert(!dbg_phase_trace_count);
+    HAL_ADC_ConvHalfCpltCallback(&hadc1);
+    channel.CNDTR=250;
+    HAL_ADC_ConvCpltCallback(&hadc1);
+    ++tick; Measurement_Task(); Measurement_Get(&m);
+    assert(m.adc_valid && !m.adc_clipped && !m.phase_valid);
+    assert(dbg_phase_trace_count==1 && m.phase_sequence==seq+1);
+    first=trace_word(0,0); second=trace_word(0,1);
+    assert(((first>>16)&4095U)==4000 && (first&65535U)==m.phase_sample_tick);
+    assert((first>>28)==(IH_CURRENT_SENSOR_CONNECTED ? PHASE_CURRENT_QUALITY : PHASE_CT_DISABLED));
+    assert((second&255U)==47U && ((second>>8)&4095U)==2285U);
+    if (m.power_valid) assert(fabsf(((int)(second>>20)-2047)*0.1f-m.active_power_w)<0.051f);
+    else assert((second>>20)==4095U);
+    for(j=0;j<IH_ADC_BUF_SIZE;j++) assert(dbg_phase_pairs[j]==dma_buffer[j]);
+    hadc1.DMA_Handle=NULL;
+    Measurement_SetPhaseDiagnosticsFrozen(1);
+    m=acquire_sine(25,1800,2200,0,200);
+    assert(dbg_phase_trace_count==1 && trace_word(0,0)==first && trace_word(0,1)==second);
+    Measurement_SetPhaseDiagnosticsFrozen(0);
+    for(j=0;j<35;j++) m=acquire_sine(25,1800,2200,0,200);
+    assert(dbg_phase_trace_count==35 && (trace_word(2,0)&65535U)==m.phase_sample_tick);
+    assert((trace_word(3,0)&65535U)==m.phase_sample_tick-31);
+    assert(fabsf(m.phase_deg-25.0f)<0.15f);
+    for(j=0;j<IH_ADC_BUF_SIZE;j++) assert(dbg_phase_pairs[j]==dma_buffer[j]);
+    puts("PASS: DMA ownership, duplicate half, real CT snapshot, trace freeze/wrap");
   }
   /* Independent board vector: new CT/burden gives 0.0924 V at 5 A peak;
    * new voltage chain gives 0.0658354 V at 20 V peak. Quantized 4-point

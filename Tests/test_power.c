@@ -23,7 +23,7 @@ static void start(uint32_t tick,uint32_t angle)
   sample.bus_v=27.5f; sample.bus_valid=sample.phase_valid=1U;
   sample.phase_deg=89.0f; sample.phase_frequency100=Pwm_Frequency100();
   sample.bus_sample_tick=tick;
-  Power_Init(); assert(Power_Start(now,50,1500));
+  Power_Init(); assert(Power_Start(now,50,300));
 }
 static void step(float watts,int locked)
 {
@@ -106,6 +106,12 @@ static int TestCompensatedControl(void)
   start(0,900); compensated_step(45,20,1); previous=commands;
   for(j=0;j<12;++j) compensated_step(45,-3,1);
   assert(commands==previous && Power_Error()==POWER_REVERSE);
+  assert(dbg_power_trip_w==-3.0f);
+  start(0,322);
+  for(j=0;j<10;++j) step(-2.1276f,0);
+  assert(Power_Error()==POWER_OK && !Power_AllowStartupRise(now));
+  step(-2.1276f,0);
+  assert(Power_Error()==POWER_REVERSE && commands==0 && dbg_power_trip_w==-2.1276f);
   puts("PASS: constant compensated 150 W control, startup ceiling, applied 33 W cap, stale data, compensated trip and reverse power");
   return 0;
 }
@@ -137,7 +143,7 @@ int main(void)
   assert(Power_SetLimitW(10)); watts=run(35,0.08f,watts,2500);
   assert(Power_TargetW()==10 && fabsf(watts-10)<0.6f);
   assert(!Power_SetTargetW(-1) && !Power_SetTargetW(10000) && !Power_SetTargetW(NAN));
-  assert(!Power_SetLimitW(0) && !Power_SetLimitW(NAN));
+  assert(!Power_SetLimitW(301) && !Power_SetLimitW(0) && !Power_SetLimitW(NAN));
   assert(Power_SetTargetW(0)); step(watts,1); assert(Power_State()==POWER_STOP_REQUEST);
   /* Probe limiter prevents an increase before first lock. After acquisition,
    * valid phase permits bounded power correction while tracking re-acquires. */

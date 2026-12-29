@@ -142,13 +142,13 @@ def makefont(fid,height,ascii_only=False,bold=False):
         im=Image.new('L',(r[2],data[7]));im.putdata(pixels);g[r[:2]]=im
     GLYPHS[fid]=g
 
-PARAMS=[];GLOBALS=OrderedDict(run=0,field=0,backpg=1,editval=0,editmin=0,editmax=9999,fresh=1,nseg=3,mode=0,frozen=0,stagepage=0,sel=1,ddopen=0,stage=0,stageSec=0,totalSec=0,remain=0,hold=0,tgAct=0,done=0,saved=0,ack=0,tmp=0,sumt=0,ymax=150,elapsed=0,px=0,py=0,nx=0,ny=0)
+PARAMS=[];GLOBALS=OrderedDict(run=0,field=0,backpg=1,editval=0,editmin=0,editmax=9999,fresh=1,nseg=2,mode=0,frozen=0,stagepage=0,sel=1,ddopen=0,stage=0,stageSec=0,totalSec=0,remain=0,hold=0,tgAct=0,done=0,saved=0,ack=0,tmp=0,sumt=0,ymax=150,elapsed=0,px=0,py=0,nx=0,ny=0)
 def param(var,label,initial,unit,low,high):
     GLOBALS[var]=initial;PARAMS.append(dict(id=len(PARAMS)+1,var=var,label=label,initial=initial,unit=unit,low=low,high=high));return PARAMS[-1]
-PLIM=param('plim','功率上限',50,'W',1,9999)
+PLIM=param('plim','功率上限',300,'W',1,300)
 STAGES=[]
 for i in range(MAX_STAGES):
-    t=[60,90,120][i] if i<3 else 120;h=[600,1800,3600][i] if i<3 else 300
+    t=40 if i==0 else 30;h=60 if i==0 else 30
     STAGES.append([param(f'tg{i+1}',f'温段{i+1}目标温度',t,'℃',1,999),param(f'hd{i+1}',f'温段{i+1}保温时间',h,'s',1,9999)])
 WINDOWS={}
 for pid,prefix,value in [(2,'t',600),(3,'p',600),(4,'f',60),(6,'a',60)]:
@@ -278,19 +278,11 @@ for i,row in enumerate(STAGES):
     p.load += [f'if(stagepage=={i//6}&&nseg>={i+1})','{']
     for name in names:p.load += [f'vis {name},1']
     p.load += [f'if(sel=={i+1})','{',f'bRow{i}.bco={rgb565(BLUE)}',f'bRow{i}.pco=65535','}','}']
-add=[f'if(run==0&&nseg<{MAX_STAGES})','{']
-for i in range(MAX_STAGES-1,0,-1):
-    add +=[f'if(sel<={i}&&nseg>={i})','{',f'tg{i+1}=tg{i}',f'hd{i+1}=hd{i}','}']
-add += ['sel=sel+1','nseg=nseg+1']
-for i in range(1,MAX_STAGES+1):add +=[f'if(sel=={i})','{',f'tg{i}=120',f'hd{i}=300','}']
-add += ['stagepage=sel-1','stagepage=stagepage/6','stage=0','done=0','page 1','}']
-remove=['if(run==0&&nseg>1)','{']
-for i in range(1,MAX_STAGES):remove += [f'if(sel<={i}&&nseg>{i})','{',f'tg{i}=tg{i+1}',f'hd{i}=hd{i+1}','}']
-remove += ['nseg=nseg-1','if(sel>nseg)','{','sel=nseg','}','stagepage=sel-1','stagepage=stagepage/6','stage=0','done=0','page 1','}']
-p.button('bAdd','插入温段',16,390,120,34,font=2,code='\r\n'.join(add))
-p.button('bRemove','删除选中',144,390,120,34,font=2,code='\r\n'.join(remove))
-p.button('bPrev','上一页',276,390,84,34,font=3,code='stagepage=0\r\nsel=1\r\npage 1')
-p.button('bNext','下一页',368,390,88,34,font=3,code='if(nseg>6)\r\n{\r\nstagepage=1\r\nsel=7\r\npage 1\r\n}')
+restore_pipe=['if(run==0)','{','nseg=2','tg1=40','hd1=60','tg2=30','hd2=30',
+              'sel=1','stagepage=0','page 1','tFoot.txt="管件两段已恢复，请应用参数"',
+              '}else','{','tFoot.txt="请停止加热后操作"','}']
+p.button('bAdd','恢复管件温段',16,390,160,34,font=2,code='\r\n'.join(restore_pipe))
+p.text('tPipe','40℃ 60秒 / 30℃ 30秒',184,390,270,34,font=2)
 p.text('tPreview','程序预览',496,100,280,26,font=2)
 plot(p,526,160,246,126,(0,150),[(0,'0'),(75,'75'),(150,'150')],[(0,'0'),(.5,'3000'),(1,'6000')],[([(0,60),(.1,60),(.1,90),(.4,90),(.4,120),(1,120)],BLUE)],'','时间 / s')
 p.text('tEnd','结束动作：停止加热',492,344,292,28,font=2)

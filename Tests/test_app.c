@@ -6,6 +6,7 @@
 #include "ih_tracking.h"
 #include "ih_power.h"
 #include "ih_thermal_loop.h"
+#include "ih_phase.h"
 #include <math.h>
 #include <assert.h>
 #include <stdio.h>
@@ -46,6 +47,11 @@ static int force_power;
 static float forced_power;
 static float load_ohm=2.0f, tank_cap_f=0.66e-6f;
 static float phase_noise_deg;
+#if IH_PIPE_FIXTURE
+/* Host-only sensitivity check. The simulated drive amplitude is independent
+ * of the bus measurement used by the production start interlocks. */
+static float model_drive_v;
+#endif
 static Measurement sample;
 volatile float dbg_i_mean_adc_v=IH_CURRENT_BIAS_V;
 volatile uint32_t dbg_phase_reject,dbg_phase_samples;
@@ -77,12 +83,20 @@ void Measurement_Task(void) {
   float omega=6.2831853f*(float)Pwm_Frequency100()*10.0f;
   float detuning=omega>0.0f ? (omega*92e-6f-1.0f/(omega*tank_cap_f))/load_ohm : 0.0f;
   float fundamental=0.9003163f*sample.bus_v*sine;
+#if IH_PIPE_FIXTURE
+  if (model_drive_v>0) fundamental=0.9003163f*model_drive_v*sine;
+#endif
   sample.active_power_w=force_power ? forced_power : dbg_pwm_en ? fundamental*fundamental/(load_ohm*(1.0f+detuning*detuning)) : 0;
   sample.power_valid=sample.adc_valid && !sample.adc_clipped;
   ++sample.power_sequence; sample.power_sample_tick=tick;
   sample.phase_frequency100=Pwm_Frequency100(); sample.phase_sample_tick=tick;
   ++sample.phase_sequence;
   sample.phase_valid=phase_enabled && sample.phase_frequency100<invalid_phase_at100;
+#if IH_PIPE_FIXTURE
+  sample.compensated_power_valid=sample.power_valid && sample.phase_valid;
+  sample.compensated_power_tick=tick;
+  sample.compensated_power_w=sample.active_power_w;
+#endif
   sample.phase_deg=atan2f(detuning,1.0f)*57.29578f;
   if (tick%130U<10U) sample.phase_deg-=phase_noise_deg;
 }
@@ -156,6 +170,176 @@ int main(int argc, char **argv)
   if(argc>1 && strcmp(argv[1],"power_profile")==0) tick=0xffff8000U;
   App_Init(); hardware_barrier();
 #if IH_TEMPERATURE_OUTER_LOOP
+#if IH_PIPE_FIXTURE
+  if (argc>1 && strcmp(argv[1],"pipe_replay")==0) {
+    ProtectionParams limits={50,1,60,85,90,150};
+    uint32_t pairs[IH_PHASE_SAMPLES];
+    PhaseResult result;
+    unsigned i,j,ri,rv;
+    FILE *wave=fopen("Tests/fixtures/ct_20261226_145400.csv","r");
+    assert(wave);
+    for (i=0;i<IH_PHASE_SAMPLES;i++) {
+      assert(fscanf(wave,"%u,%u",&ri,&rv)==2 && ri<4096U && rv<4096U);
+      pairs[i]=ri|(rv<<16);
+    }
+    fclose(wave);
+    assert(!Phase_Calculate(pairs,IH_PHASE_SAMPLES,40000.0f,&result));
+    assert(result.reject==PHASE_CURRENT_QUALITY && fabsf(result.quality_i-0.129801f)<0.00001f);
+    printf("Measured 40 kHz window: quality=%.6f reject=%u\n",result.quality_i,result.reject);
+    link_ok=1; sample.bus_v=21.7f;
+    assert(App_SaveProtection(&limits)); step(100);
+    for (i=0;i<2;i++) {
+      sample.bus_v=i==0 ? 21.7f : 22.2f; step(50);
+      assert(App_StartSearch(1500,4000) && !dbg_start_block);
+      assert(Tracking_StartupPhase10(sample.bus_v)==IH_PWM_FIXED_PHASE10);
+      assert(App_State()==IH_WAIT_REGION && !dbg_pwm_en);
+      App_Stop();
+      assert(!dbg_pwm_start_count && !dbg_pwm_en && !History_Recording());
+      printf("Host start check: bus=%.1f V blocked=0x%lx waiting for ROI, PWM off\n",
+             sample.bus_v,(unsigned long)dbg_start_block);
+    }
+    sample.bus_v=28; load_ohm=3.25715f; tank_cap_f=0.585895e-6f;
+    invalid_phase_at100=3001; step(100);
+    /* No historical waveform exists for the rest of the sweep. Exercise
+     * the measured trip value as a synthetic transient / persistent fault
+     * separately from the clean RLC trajectory. */
+    for (i=0;i<3;i++) {
+      model_drive_v=21.7f;
+      assert(App_StartSearch(1500,4000)); step(50);
+      sample.workpiece=(WorkpieceTemperature){29.42f,29.42f,29.59f,29.21f,tick,1,1};
+      for(j=0;j<1000 && !(dbg_pwm_en && !dbg_pwm_softstart);j++) step(1);
+      assert(dbg_pwm_en && !dbg_pwm_softstart && Pwm_Frequency100()==4000 && dbg_pwm_phase10==200);
+      if (i!=0) {
+        force_power=1; forced_power=-2.1276f;
+        sample.active_power_w=forced_power;
+        dbg_phase_reject=result.reject; dbg_phase_quality_i=result.quality_i;
+        step(60);
+        assert(dbg_pwm_en && Pwm_Frequency100()==4000 && dbg_pwm_phase10==200);
+        if (i==2) {
+          step(60);
+          assert(!dbg_pwm_en && App_Faults()==IH_FAULT_POWER && Power_Error()==POWER_REVERSE);
+          assert(dbg_power_trip_w==forced_power && dbg_trip_pwm_freq100==4000);
+          step(500); assert(!dbg_pwm_en && dbg_pwm_start_count==3);
+          printf("Injected persistent negative reading: PWM off, no retry, trip=%.4f W\n",dbg_power_trip_w);
+          break;
+        }
+        force_power=0;
+      }
+      for(j=0;j<15000 && !App_Faults() && !Tracking_Locked();j+=10) {
+        sample.workpiece.sample_tick=tick;
+        step(10);
+      }
+      assert(Tracking_Locked() && dbg_pwm_en && !App_Faults());
+      printf("RLC only: eligible bus 28 V, modeled drive %.1f V, injected dip %u ms, lock %.2f kHz\n",
+             model_drive_v,i*60U,Pwm_Frequency100()/100.0f);
+      App_Stop(); step(100);
+    }
+    puts("PASS: measured phase replay, bus ramp selection, transient recovery and signed-power shutdown");
+    return 0;
+  }
+  if (argc>1 && strcmp(argv[1],"pipe_start")==0) {
+    ProtectionParams limits={50,1,60,85,90,150};
+    HeatProgram program=*Program_Get();
+    int mode;
+    unsigned elapsed;
+    load_ohm=3.25715f; tank_cap_f=0.585895e-6f;
+    link_ok=1; sample.bus_v=22.1f;
+    assert(App_SaveProtection(&limits)); step(100);
+    assert(App_StartSearch(1500,4000) && !dbg_start_block);
+    assert(Tracking_StartupPhase10(sample.bus_v)==IH_PWM_FIXED_PHASE10);
+    App_Stop();
+    sample.bus_v=31.0f; step(50);
+    assert(App_StartSearch(1500,4000) && !dbg_start_block);
+    assert(Tracking_StartupPhase10(sample.bus_v)==IH_PWM_FIXED_PHASE10);
+    App_Stop();
+    assert(Tracking_StartupPhase10(25.0f)==IH_LOW_BUS_PROBE_PHASE10);
+    assert(Tracking_StartupPhase10(30.0f)==IH_LOW_BUS_PROBE_PHASE10);
+    sample.bus_v=28.0f; step(100);
+    assert(!App_StartSearch(1500,3000) && dbg_start_block==IH_START_SWEEP);
+    program.count=3; program.target_c[2]=30; program.hold_s[2]=30;
+    program.target_c[1]=120; program.hold_s[1]=300;
+    assert(!Program_Apply(&program) && Program_Revision()==1 && Program_IsPipe(Program_Get()));
+    assert(!App_StartSearch(1500,4000) && dbg_start_block==IH_START_PROGRAM);
+    program=*Program_Get();
+    assert(Program_Apply(&program) && App_StartSearch(1500,4000));
+    sample.bus_v=22.1f; step(1);
+    assert(App_State()==IH_WAIT_REGION && History_Recording() && !dbg_start_block && !dbg_pwm_en);
+    freeze_bus_tick=1; step(IH_BUS_STALE_MS);
+    assert(App_State()==IH_IDLE && !History_Recording() && dbg_start_block==IH_START_BUS);
+    freeze_bus_tick=0;
+    sample.bus_v=28.0f; step(50);
+    assert(!dbg_pwm_en && App_StartSearch(1500,4000));
+    step(100);
+    sample.workpiece=(WorkpieceTemperature){27,27,28,26,tick,1,1};
+    step(1);
+    assert(pwm_priming && !dbg_pwm_en);
+    sample.bus_v=22.0f; step(100);
+    assert(App_State()==IH_IDLE && !dbg_pwm_start_count && dbg_start_block==IH_START_BUS);
+    sample.bus_v=28.0f; step(200);
+    assert(!dbg_pwm_en && !History_Recording());
+    /* At the field bus value an unqualified start must not abort the
+     * bounded soft start. Use valid, synthetic RLC phase only after it. */
+    sample.bus_v=22.2f; phase_enabled=0; step(50);
+    assert(App_StartSearch(1500,4000)); step(50);
+    for (elapsed=0;elapsed<1500 && Tracking_State()!=TRACK_SEARCH;elapsed+=10) {
+      sample.workpiece.sample_tick=tick; step(10);
+      assert(!sample.phase_valid && !App_Faults() && !Tracking_Locked());
+    }
+    assert(dbg_pwm_en && Tracking_State()==TRACK_SEARCH && !dbg_pwm_softstart);
+    assert(dbg_pwm_phase10==IH_PWM_FIXED_PHASE10 && Pwm_Frequency100()==4000);
+    phase_enabled=1;
+    for (elapsed=0;elapsed<10000 && !Tracking_Locked() && !App_Faults();elapsed+=10) {
+      sample.workpiece.sample_tick=tick; step(10);
+    }
+    assert(Tracking_Locked() && dbg_pwm_en && !App_Faults());
+    App_Stop();
+    puts("PASS: RLC only, 22.2 V, invalid phase throughout ramp, valid phase required for lock");
+    phase_enabled=0; step(50);
+    assert(App_StartSearch(1500,4000)); step(50);
+    for (elapsed=0;elapsed<1500 && Tracking_State()!=TRACK_SEARCH;elapsed++) {
+      sample.workpiece.sample_tick=tick; step(1);
+    }
+    assert(Tracking_State()==TRACK_SEARCH && dbg_pwm_en && !sample.phase_valid);
+    for (elapsed=0;elapsed<IH_TRACK_SIGNAL_MS && !App_Faults();elapsed++) {
+      sample.workpiece.sample_tick=tick; step(1);
+      assert(!Tracking_Locked());
+    }
+    assert(elapsed==IH_TRACK_SIGNAL_MS && !dbg_pwm_en && App_Faults()==IH_FAULT_TRACK);
+    assert(Tracking_Error()==TRACK_SIGNAL);
+    step(IH_RESET_STABLE_MS+100U);
+    assert(!dbg_pwm_en && App_ResetFault());
+    phase_enabled=1;
+    puts("PASS: 22.2 V model, persistent invalid phase stops at search timeout, no automatic restart");
+    sample.bus_v=28.0f; step(100);
+    invalid_phase_at100=3001;
+    for (mode=0;mode<=2;mode++) {
+      program.mode=mode;
+      assert(Program_Apply(&program) && App_StartSearch(1500,4000));
+      step(100);
+      assert(!dbg_pwm_en && App_State()==IH_WAIT_REGION);
+      for (elapsed=0;elapsed<15000 && !Tracking_Locked() && !App_Faults();elapsed+=100) {
+        sample.workpiece.sample_tick=tick;
+        step(100);
+        assert(ThermalLoop_PowerW()>=20 && ThermalLoop_PowerW()<=150);
+      }
+      printf("pipe mode %d: t=%u ms request=%.1f W, track=%u faults=%lu\n",
+             mode,elapsed,ThermalLoop_PowerW(),Tracking_State(),(unsigned long)App_Faults());
+      assert(Tracking_Locked() && dbg_pwm_en);
+      for (elapsed=0;elapsed<1000;elapsed+=100) {
+        sample.workpiece.sample_tick=tick; step(100);
+        assert(!App_Faults() && dbg_pwm_en);
+      }
+      App_Stop();
+    }
+    phase_enabled=0; assert(App_StartSearch(1500,4000)); step(50);
+    for (elapsed=0;elapsed<5000 && !App_Faults();elapsed+=100) {
+      sample.workpiece.sample_tick=tick; step(100);
+    }
+    assert(!dbg_pwm_en && App_Faults()==IH_FAULT_TRACK && Tracking_Error()==TRACK_SIGNAL);
+    puts("PASS: pipe program, bus, prime, three controller starts, phase failure");
+    return 0;
+  }
+#endif
   if (argc>1 && strcmp(argv[1],"temperature_cascade")==0) {
     ProtectionParams limits={50,1,60,85,90,150};
     HeatProgram program=*Program_Get();
@@ -173,7 +357,7 @@ int main(int argc, char **argv)
     sample.workpiece=(WorkpieceTemperature){25,25,26,24,tick,1,1};
     step(200);
     assert(App_State()==IH_IDLE && !dbg_pwm_en && !History_Recording());
-    program.mode=HEAT_PID; program.power_limit_w=40;
+    program.mode=HEAT_PID; program.power_limit_w=40; program.target_c[0]=60;
     assert(Program_Apply(&program));
     assert(App_StartSearch(1500,4000));
     run=History_Generation();

@@ -115,7 +115,7 @@ tFoot.txt="禁止启动：谐振采样无效"
 }
 if(msgCode==4)
 {
-tFoot.txt="禁止启动：母线采样无效"
+tFoot.txt="母线采样无效或超出管件启动范围 25-30 V"
 }
 if(msgCode==5)
 {
@@ -261,7 +261,7 @@ tFoot.txt="设置已应用"
 }
 if(msgCode==35)
 {
-tFoot.txt="应用失败，请检查参数与运行状态"
+tFoot.txt="温段未应用，请核对40和30度两段并重新应用"
 }
 if(msgCode==36)
 {
@@ -269,7 +269,7 @@ tFoot.txt="正在读取搜频上下限"
 }
 if(msgCode==37)
 {
-tFoot.txt="搜频范围须在11至40kHz内"
+tFoot.txt="管件搜频下限11-30，上限31-40 kHz"
 }
 if(msgCode==38)
 {
@@ -364,7 +364,7 @@ page 2
 printh 65 01 09 00 FF FF FF
 page 5
 
-## bplim 50 触摸弹起
+## bplim 300 触摸弹起
 
 printh 65 01 0C 00 FF FF FF
 if(run==0)
@@ -373,7 +373,7 @@ field=1
 backpg=1
 editval=plim
 editmin=1
-editmax=9999
+editmax=300
 page 7
 }
 
@@ -400,7 +400,7 @@ printh 65 01 15 00 FF FF FF
 sel=1
 click bTable,0
 
-## btg1 60 触摸弹起
+## btg1 40 触摸弹起
 
 printh 65 01 17 00 FF FF FF
 if(run==0)
@@ -413,7 +413,7 @@ editmax=999
 page 7
 }
 
-## bhd1 600 触摸弹起
+## bhd1 60 触摸弹起
 
 printh 65 01 19 00 FF FF FF
 if(run==0)
@@ -432,7 +432,7 @@ printh 65 01 1B 00 FF FF FF
 sel=2
 click bTable,0
 
-## btg2 90 触摸弹起
+## btg2 30 触摸弹起
 
 printh 65 01 1D 00 FF FF FF
 if(run==0)
@@ -445,7 +445,7 @@ editmax=999
 page 7
 }
 
-## bhd2 1800 触摸弹起
+## bhd2 30 触摸弹起
 
 printh 65 01 1F 00 FF FF FF
 if(run==0)
@@ -464,7 +464,7 @@ printh 65 01 21 00 FF FF FF
 sel=3
 click bTable,0
 
-## btg3 120 触摸弹起
+## btg3 30 触摸弹起
 
 printh 65 01 23 00 FF FF FF
 if(run==0)
@@ -477,7 +477,7 @@ editmax=999
 page 7
 }
 
-## bhd3 3600 触摸弹起
+## bhd3 30 触摸弹起
 
 printh 65 01 25 00 FF FF FF
 if(run==0)
@@ -496,7 +496,7 @@ printh 65 01 27 00 FF FF FF
 sel=4
 click bTable,0
 
-## btg4 120 触摸弹起
+## btg4 30 触摸弹起
 
 printh 65 01 29 00 FF FF FF
 if(run==0)
@@ -509,7 +509,7 @@ editmax=999
 page 7
 }
 
-## bhd4 300 触摸弹起
+## bhd4 30 触摸弹起
 
 printh 65 01 2B 00 FF FF FF
 if(run==0)
@@ -528,7 +528,7 @@ printh 65 01 2D 00 FF FF FF
 sel=5
 click bTable,0
 
-## btg5 120 触摸弹起
+## btg5 30 触摸弹起
 
 printh 65 01 2F 00 FF FF FF
 if(run==0)
@@ -541,7 +541,7 @@ editmax=999
 page 7
 }
 
-## bhd5 300 触摸弹起
+## bhd5 30 触摸弹起
 
 printh 65 01 31 00 FF FF FF
 if(run==0)
@@ -560,7 +560,7 @@ printh 65 01 33 00 FF FF FF
 sel=6
 click bTable,0
 
-## btg6 120 触摸弹起
+## btg6 30 触摸弹起
 
 printh 65 01 35 00 FF FF FF
 if(run==0)
@@ -573,7 +573,7 @@ editmax=999
 page 7
 }
 
-## bhd6 300 触摸弹起
+## bhd6 30 触摸弹起
 
 printh 65 01 37 00 FF FF FF
 if(run==0)
@@ -592,7 +592,7 @@ printh 65 01 39 00 FF FF FF
 sel=7
 click bTable,0
 
-## btg7 120 触摸弹起
+## btg7 30 触摸弹起
 
 printh 65 01 3B 00 FF FF FF
 if(run==0)
@@ -605,7 +605,7 @@ editmax=999
 page 7
 }
 
-## bhd7 300 触摸弹起
+## bhd7 30 触摸弹起
 
 printh 65 01 3D 00 FF FF FF
 if(run==0)
@@ -624,7 +624,7 @@ printh 65 01 3F 00 FF FF FF
 sel=8
 click bTable,0
 
-## btg8 120 触摸弹起
+## btg8 30 触摸弹起
 
 printh 65 01 41 00 FF FF FF
 if(run==0)
@@ -637,7 +637,7 @@ editmax=999
 page 7
 }
 
-## bhd8 300 触摸弹起
+## bhd8 30 触摸弹起
 
 printh 65 01 43 00 FF FF FF
 if(run==0)
@@ -656,7 +656,7 @@ printh 65 01 45 00 FF FF FF
 sel=9
 click bTable,0
 
-## btg9 120 触摸弹起
+## btg9 30 触摸弹起
 
 printh 65 01 47 00 FF FF FF
 if(run==0)
@@ -669,7 +669,7 @@ editmax=999
 page 7
 }
 
-## bhd9 300 触摸弹起
+## bhd9 30 触摸弹起
 
 printh 65 01 49 00 FF FF FF
 if(run==0)
@@ -688,7 +688,7 @@ printh 65 01 4B 00 FF FF FF
 sel=10
 click bTable,0
 
-## btg10 120 触摸弹起
+## btg10 30 触摸弹起
 
 printh 65 01 4D 00 FF FF FF
 if(run==0)
@@ -701,7 +701,7 @@ editmax=999
 page 7
 }
 
-## bhd10 300 触摸弹起
+## bhd10 30 触摸弹起
 
 printh 65 01 4F 00 FF FF FF
 if(run==0)
@@ -720,7 +720,7 @@ printh 65 01 51 00 FF FF FF
 sel=11
 click bTable,0
 
-## btg11 120 触摸弹起
+## btg11 30 触摸弹起
 
 printh 65 01 53 00 FF FF FF
 if(run==0)
@@ -733,7 +733,7 @@ editmax=999
 page 7
 }
 
-## bhd11 300 触摸弹起
+## bhd11 30 触摸弹起
 
 printh 65 01 55 00 FF FF FF
 if(run==0)
@@ -752,7 +752,7 @@ printh 65 01 57 00 FF FF FF
 sel=12
 click bTable,0
 
-## btg12 120 触摸弹起
+## btg12 30 触摸弹起
 
 printh 65 01 59 00 FF FF FF
 if(run==0)
@@ -765,7 +765,7 @@ editmax=999
 page 7
 }
 
-## bhd12 300 触摸弹起
+## bhd12 30 触摸弹起
 
 printh 65 01 5B 00 FF FF FF
 if(run==0)
@@ -778,237 +778,31 @@ editmax=9999
 page 7
 }
 
-## bAdd 插入温段 触摸弹起
+## bAdd 恢复管件温段 触摸弹起
 
 printh 65 01 5C 00 FF FF FF
-if(run==0&&nseg<12)
+if(run==0)
 {
-if(sel<=11&&nseg>=11)
-{
-tg12=tg11
-hd12=hd11
-}
-if(sel<=10&&nseg>=10)
-{
-tg11=tg10
-hd11=hd10
-}
-if(sel<=9&&nseg>=9)
-{
-tg10=tg9
-hd10=hd9
-}
-if(sel<=8&&nseg>=8)
-{
-tg9=tg8
-hd9=hd8
-}
-if(sel<=7&&nseg>=7)
-{
-tg8=tg7
-hd8=hd7
-}
-if(sel<=6&&nseg>=6)
-{
-tg7=tg6
-hd7=hd6
-}
-if(sel<=5&&nseg>=5)
-{
-tg6=tg5
-hd6=hd5
-}
-if(sel<=4&&nseg>=4)
-{
-tg5=tg4
-hd5=hd4
-}
-if(sel<=3&&nseg>=3)
-{
-tg4=tg3
-hd4=hd3
-}
-if(sel<=2&&nseg>=2)
-{
-tg3=tg2
-hd3=hd2
-}
-if(sel<=1&&nseg>=1)
-{
-tg2=tg1
-hd2=hd1
-}
-sel=sel+1
-nseg=nseg+1
-if(sel==1)
-{
-tg1=120
-hd1=300
-}
-if(sel==2)
-{
-tg2=120
-hd2=300
-}
-if(sel==3)
-{
-tg3=120
-hd3=300
-}
-if(sel==4)
-{
-tg4=120
-hd4=300
-}
-if(sel==5)
-{
-tg5=120
-hd5=300
-}
-if(sel==6)
-{
-tg6=120
-hd6=300
-}
-if(sel==7)
-{
-tg7=120
-hd7=300
-}
-if(sel==8)
-{
-tg8=120
-hd8=300
-}
-if(sel==9)
-{
-tg9=120
-hd9=300
-}
-if(sel==10)
-{
-tg10=120
-hd10=300
-}
-if(sel==11)
-{
-tg11=120
-hd11=300
-}
-if(sel==12)
-{
-tg12=120
-hd12=300
-}
-stagepage=sel-1
-stagepage=stagepage/6
-click bTable,0
-printh A5 5A 02 01 00
-prints nseg,4
-printh FF FF FF
-tFoot.txt="已插入温段"
-}else
-{
-tFoot.txt="运行中或已达12段，不能插入"
-}
-
-## bRemove 删除选中 触摸弹起
-
-printh 65 01 5D 00 FF FF FF
-if(run==0&&nseg>1)
-{
-if(sel<=1&&nseg>1)
-{
-tg1=tg2
-hd1=hd2
-}
-if(sel<=2&&nseg>2)
-{
-tg2=tg3
-hd2=hd3
-}
-if(sel<=3&&nseg>3)
-{
-tg3=tg4
-hd3=hd4
-}
-if(sel<=4&&nseg>4)
-{
-tg4=tg5
-hd4=hd5
-}
-if(sel<=5&&nseg>5)
-{
-tg5=tg6
-hd5=hd6
-}
-if(sel<=6&&nseg>6)
-{
-tg6=tg7
-hd6=hd7
-}
-if(sel<=7&&nseg>7)
-{
-tg7=tg8
-hd7=hd8
-}
-if(sel<=8&&nseg>8)
-{
-tg8=tg9
-hd8=hd9
-}
-if(sel<=9&&nseg>9)
-{
-tg9=tg10
-hd9=hd10
-}
-if(sel<=10&&nseg>10)
-{
-tg10=tg11
-hd10=hd11
-}
-if(sel<=11&&nseg>11)
-{
-tg11=tg12
-hd11=hd12
-}
-nseg=nseg-1
-if(sel>nseg)
-{
-sel=nseg
-}
-stagepage=sel-1
-stagepage=stagepage/6
-click bTable,0
-printh A5 5A 02 01 00
-prints nseg,4
-printh FF FF FF
-tFoot.txt="已删除温段"
-}else
-{
-tFoot.txt="运行中或仅剩1段，不能删除"
-}
-
-## bPrev 上一页 触摸弹起
-
-printh 65 01 5E 00 FF FF FF
-stagepage=0
+nseg=2
+tg1=40
+hd1=60
+tg2=30
+hd2=30
 sel=1
+stagepage=0
 click bTable,0
-
-## bNext 下一页 触摸弹起
-
-printh 65 01 5F 00 FF FF FF
-if(nseg>6)
+printh A5 5A 02 01 00
+prints nseg,4
+printh FF FF FF
+tFoot.txt="管件两段已恢复，请应用参数"
+}else
 {
-stagepage=1
-sel=7
-click bTable,0
+tFoot.txt="请停止加热后操作"
 }
 
 ## bSave 保存方案 触摸弹起
 
-printh 65 01 6A 00 FF FF FF
+printh 65 01 68 00 FF FF FF
 saved=1
 cmd=4
 printh A5 5A 01 01 04 FF FF FF
@@ -1016,7 +810,7 @@ tFoot.txt="保存请求已发送；等待主控"
 
 ## bApply 应用参数 触摸弹起
 
-printh 65 01 6B 00 FF FF FF
+printh 65 01 69 00 FF FF FF
 if(run==0)
 {
 cmd=3
@@ -1029,7 +823,7 @@ tFoot.txt="请停止加热后操作"
 
 ## bOpt0 LADRC 触摸弹起
 
-printh 65 01 6C 00 FF FF FF
+printh 65 01 6A 00 FF FF FF
 mode=0
 click bTable,0
 printh A5 5A 02 01 00
@@ -1039,7 +833,7 @@ tFoot.txt="算法已暂选；闭环尚未启用"
 
 ## bOpt1 PID 触摸弹起
 
-printh 65 01 6D 00 FF FF FF
+printh 65 01 6B 00 FF FF FF
 mode=1
 click bTable,0
 printh A5 5A 02 01 00
@@ -1049,7 +843,7 @@ tFoot.txt="算法已暂选；闭环尚未启用"
 
 ## bOpt2 模糊自抗扰 触摸弹起
 
-printh 65 01 6E 00 FF FF FF
+printh 65 01 6C 00 FF FF FF
 mode=2
 click bTable,0
 printh A5 5A 02 01 00
@@ -1172,7 +966,7 @@ tFoot.txt="禁止启动：谐振采样无效"
 }
 if(msgCode==4)
 {
-tFoot.txt="禁止启动：母线采样无效"
+tFoot.txt="母线采样无效或超出管件启动范围 25-30 V"
 }
 if(msgCode==5)
 {
@@ -1318,7 +1112,7 @@ tFoot.txt="设置已应用"
 }
 if(msgCode==35)
 {
-tFoot.txt="应用失败，请检查参数与运行状态"
+tFoot.txt="温段未应用，请核对40和30度两段并重新应用"
 }
 if(msgCode==36)
 {
@@ -1326,7 +1120,7 @@ tFoot.txt="正在读取搜频上下限"
 }
 if(msgCode==37)
 {
-tFoot.txt="搜频范围须在11至40kHz内"
+tFoot.txt="管件搜频下限11-30，上限31-40 kHz"
 }
 if(msgCode==38)
 {
@@ -1807,12 +1601,12 @@ ymax=tg12
 }
 }
 ymax=ymax+30
-covx ymax,ty99.txt,0,0
+covx ymax,ty97.txt,0,0
 tmp=ymax/2
-covx tmp,ty98.txt,0,0
-covx sumt,tx102.txt,0,0
+covx tmp,ty96.txt,0,0
+covx sumt,tx100.txt,0,0
 tmp=sumt/2
-covx tmp,tx101.txt,0,0
+covx tmp,tx99.txt,0,0
 tState.txt="待机"
 if(run==1)
 {
@@ -1835,7 +1629,7 @@ tFoot.txt="禁止启动：谐振采样无效"
 }
 if(msgCode==4)
 {
-tFoot.txt="禁止启动：母线采样无效"
+tFoot.txt="母线采样无效或超出管件启动范围 25-30 V"
 }
 if(msgCode==5)
 {
@@ -1981,7 +1775,7 @@ tFoot.txt="设置已应用"
 }
 if(msgCode==35)
 {
-tFoot.txt="应用失败，请检查参数与运行状态"
+tFoot.txt="温段未应用，请核对40和30度两段并重新应用"
 }
 if(msgCode==36)
 {
@@ -1989,7 +1783,7 @@ tFoot.txt="正在读取搜频上下限"
 }
 if(msgCode==37)
 {
-tFoot.txt="搜频范围须在11至40kHz内"
+tFoot.txt="管件搜频下限11-30，上限31-40 kHz"
 }
 if(msgCode==38)
 {

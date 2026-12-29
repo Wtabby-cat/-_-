@@ -22,6 +22,9 @@ static volatile uint16_t rx_head, rx_tail;
 static uint16_t tx_head, tx_tail, tx_inflight;
 static volatile uint8_t tx_done, rx_bad, tx_bad;
 static volatile uint8_t rx_started;
+static volatile uint8_t rx_noise[RX_SIZE], noise_callback;
+static uint8_t suspect_echo;
+volatile uint32_t dbg_hmi_noisy_echoes;
 static HmiParser parser;
 static char batch[BATCH_SIZE];
 static uint16_t batch_len;
@@ -136,7 +139,10 @@ static void Footer(HmiMessage code)
 static void StartBlocked(void)
 {
   uint32_t reasons = dbg_start_block;
-  if (reasons & IH_START_PARAMS) Footer(HMI_MSG_START_PARAMS);
+  if (reasons & IH_START_PROGRAM) Footer(HMI_MSG_PROGRAM_INVALID);
+  else if (reasons & IH_START_SWEEP) Footer(HMI_MSG_SEARCH_INVALID);
+  else if (reasons & IH_START_WINDOW) Footer(HMI_MSG_START_BUS);
+  else if (reasons & IH_START_PARAMS) Footer(HMI_MSG_START_PARAMS);
   else if (reasons & IH_START_ADC) Footer(HMI_MSG_START_ADC);
   else if (reasons & IH_START_BUS) Footer(HMI_MSG_START_BUS);
   else if (reasons & IH_START_UV) Footer(HMI_MSG_START_UV);
@@ -172,10 +178,27 @@ static void SetCandidate(uint8_t index, int32_t value)
   default: break;
   }
 }
+#if IH_TEMPERATURE_OUTER_LOOP
+static void PublishProgramFields(void)
+{
+  const HeatProgram *program=Program_Get();
+  unsigned i;
+  Command("nseg=%ld",(long)program->count);
+  Command("mode=%ld",(long)program->mode);
+  Command("plim=%ld",(long)program->power_limit_w);
+  for (i=0;i<(unsigned)program->count;++i) {
+    Command("tg%u=%ld",i+1U,(long)program->target_c[i]);
+    Command("hd%u=%ld",i+1U,(long)program->hold_s[i]);
+  }
+}
+#endif
 static void PublishParams(void)
 {
   const ProtectionParams *p = App_Protection();
   Begin();
+#if IH_TEMPERATURE_OUTER_LOOP
+  PublishProgramFields();
+#endif
   Command("ov=%ld", (long)p->ov); Command("uv=%ld", (long)p->uv); Command("oc=%ld", (long)p->oc);
   Command("ot1=%ld", (long)p->ot1); Command("ot2=%ld", (long)p->ot2); Command("ot3=%ld", (long)p->ot3);
   Command("dirty=1"); Commit();
@@ -233,6 +256,10 @@ static void Request(const HmiEvent *e)
     if (e->page != 1U && e->page != 3U) break;
     if (Active() || save_active || quarantine) { Footer(HMI_MSG_SAVE_BUSY); break; }
     program_candidate = *Program_Get();
+#if IH_PIPE_FIXTURE
+    /* A partial reply or cancelled apply cannot authorize the previous plan. */
+    if (e->page==1U) Program_RequireConfirmation();
+#endif
     query_kind = e->page == 1U ? 1U : 2U;
     query_count = e->page == 1U ? 27U : 1U;
     query_index = 0U; save_active = 1U;
@@ -296,6 +323,9 @@ static void Event(const HmiEvent *e)
       return;
     }
     /* Numeric confirmation is an edit, never an apply/save operation. */
+#if IH_PIPE_FIXTURE
+    if (e->page==1U && e->id<=25U && !Active()) Program_RequireConfirmation();
+#endif
     if (e->page == 5U && e->id >= 36U && e->id <= 41U) {
       if (save_active) AbortSave(HMI_MSG_SAVE_CHANGED);
     }
@@ -325,7 +355,17 @@ static void Event(const HmiEvent *e)
           Begin(); Command("clearPlot=1"); Commit(); Footer(HMI_MSG_STARTED);
         }
       } else if (query_kind != 0U) {
-        Footer(!Active() && Program_Apply(&program_candidate) ? HMI_MSG_PROGRAM_APPLIED : HMI_MSG_PROGRAM_INVALID);
+        if (!Active() && !(query_kind==2U && Program_NeedsConfirmation()) && Program_Apply(&program_candidate))
+          Footer(HMI_MSG_PROGRAM_APPLIED);
+        else {
+#if IH_PIPE_FIXTURE
+          /* Restore only the applied program, never discard protection edits. */
+          Begin(); PublishProgramFields(); Command("sel=1"); Command("stagepage=0"); Command("dirty=1");
+          if (page==1U) Command("click bTable,0");
+          Commit();
+#endif
+          Footer(HMI_MSG_PROGRAM_INVALID);
+        }
       } else if (App_SaveProtection(&candidate)) {
         Begin(); Command("saved=1"); Commit();
         Footer(HMI_MSG_SAVED);
@@ -517,9 +557,16 @@ void Hmi_Task(void)
   Measurement history_measurement;
   uint32_t now = HAL_GetTick();
   uint16_t limit = RX_SIZE;
+#if IH_PIPE_FIXTURE
+  static uint8_t was_active;
+  if (was_active && App_State()==IH_IDLE && dbg_start_block!=0U) StartBlocked();
+  was_active=(uint8_t)Active();
+#endif
   ReadDisplayMeasurement(&history_measurement);
   History_Record(now, &history_measurement, TargetC(), App_Frequency100());
+  if (suspect_echo && (uint32_t)(now-rx_frame_tick)>12U) rx_bad=1U;
   if (rx_bad || tx_bad) {
+    suspect_echo=0U;
     if (Active()) CommunicationTrip((rx_bad ? IH_HMI_FAULT_RX : 0U) |
                                     (tx_bad ? IH_HMI_FAULT_TX : 0U));
     save_active = 0U; query_waiting = 0U; quarantine = 1U;
@@ -534,9 +581,30 @@ void Hmi_Task(void)
   if (!rx_started) rx_started = HAL_UART_Receive_IT(&huart1, &rx_byte, 1U) == HAL_OK;
   if (parser.used && (uint32_t)(now - rx_frame_tick) > 100U) HmiParser_Reset(&parser);
   while (limit-- && rx_tail != rx_head) {
-    uint8_t b = rx_ring[rx_tail]; rx_tail = (rx_tail + 1U) % RX_SIZE;
+    uint8_t b = rx_ring[rx_tail], noisy=rx_noise[rx_tail];
+    rx_tail = (rx_tail + 1U) % RX_SIZE;
+    /* Only a complete, same-page 66 echo may absorb one NE flag. Do
+     * not use that frame to renew the watchdog or acknowledge a query. */
+    if (noisy) {
+      if (suspect_echo || save_active || quarantine || page>7U ||
+          (parser.used ? parser.data[0]!=0x66U : b!=0x66U)) { rx_bad=1U; break; }
+      suspect_echo=1U;
+    }
+    if (suspect_echo && b!=(parser.used==0U ? 0x66U : parser.used==1U ? page : 0xFFU)) {
+      rx_bad=1U; break;
+    }
     rx_frame_tick = now;
-    if (HmiParser_Feed(&parser, b, &event)) { ++dbg_hmi_rx_frames; Event(&event); }
+    if (HmiParser_Feed(&parser, b, &event)) {
+      if (suspect_echo) {
+        suspect_echo=0U; ++dbg_hmi_noisy_echoes;
+        Begin(); Command("sendme"); Commit();
+      } else { ++dbg_hmi_rx_frames; Event(&event); }
+    }
+    if (rx_bad) break;
+  }
+  if (rx_bad) {
+    if (Active()) CommunicationTrip(IH_HMI_FAULT_RX);
+    return;
   }
   if (!booted && (uint32_t)(now - boot_tick) >= IH_HMI_BOOT_MS) {
     booted = 1U;
@@ -581,10 +649,17 @@ void Hmi_RxCompleteCallback(UART_HandleTypeDef *uart)
 {
   uint16_t next;
   if (uart != &huart1) return;
+  /* HAL rearming clears ErrorCode before ErrorCallback on a one-byte read. */
+  noise_callback=0U;
+  if (uart->ErrorCode!=HAL_UART_ERROR_NONE) {
+    dbg_hmi_last_error=uart->ErrorCode; dbg_hmi_error_bits|=uart->ErrorCode;
+    if (uart->ErrorCode!=HAL_UART_ERROR_NE) { rx_started=0U; return; }
+    noise_callback=1U;
+  }
   ++dbg_hmi_rx_bytes;
   next = (rx_head + 1U) % RX_SIZE;
   if (next == rx_tail) { ++dbg_hmi_rx_overflow; rx_bad = 1U; }
-  else { rx_ring[rx_head] = rx_byte; rx_head = next; }
+  else { rx_noise[rx_head]=noise_callback; rx_ring[rx_head] = rx_byte; rx_head = next; }
   rx_started = HAL_UART_Receive_IT(&huart1, &rx_byte, 1U) == HAL_OK;
   if (!rx_started) { rx_bad = 1U; ++dbg_hmi_uart_errors; }
 }
@@ -595,6 +670,11 @@ void Hmi_TxCompleteCallback(UART_HandleTypeDef *uart)
 void Hmi_UartErrorCallback(UART_HandleTypeDef *uart)
 {
   if (uart != &huart1) return;
+  if (noise_callback && rx_started &&
+      (uart->ErrorCode==HAL_UART_ERROR_NONE || uart->ErrorCode==HAL_UART_ERROR_NE)) {
+    noise_callback=0U; ++dbg_hmi_uart_errors; return;
+  }
+  noise_callback=0U;
   dbg_hmi_last_error = uart->ErrorCode; dbg_hmi_error_bits |= uart->ErrorCode;
   ++dbg_hmi_uart_errors; rx_bad = 1U;
   HAL_UART_AbortReceive(&huart1);

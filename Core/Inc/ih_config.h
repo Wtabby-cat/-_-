@@ -114,15 +114,23 @@
 #ifndef IH_LOW_BUS_STARTUP
 #define IH_LOW_BUS_STARTUP        1
 #endif
+#define IH_LOW_BUS_MIN_V          25.0f
+#define IH_LOW_BUS_MAX_V          30.0f
 #define IH_LOW_BUS_PROBE100       3000U
 #define IH_LOW_BUS_PROBE_PHASE10  200U
 #define IH_LOW_BUS_ACQUIRE_PHASE10 1200U
 #define IH_LOW_BUS_SWEEP_MS       10U
+#define IH_LOW_BUS_COARSE_STEP100 20U
 #define IH_POWER_TARGET_W        150.0f
 /* Set to 0 to build the previous constant-power bench firmware. The temperature
  * controllers normalize their actuator against the existing 150 W range. */
 #ifndef IH_TEMPERATURE_OUTER_LOOP
 #define IH_TEMPERATURE_OUTER_LOOP  1
+#endif
+/* This fixture must never switch to the general-purpose thermal gains and
+ * protections as a side effect of editing a stage on the display. */
+#ifndef IH_PIPE_FIXTURE
+#define IH_PIPE_FIXTURE (IH_TEMPERATURE_OUTER_LOOP && IH_LOW_BUS_STARTUP)
 #endif
 #define IH_THERMAL_HOLD_BAND_C      2.0f
 #define IH_THERMAL_SAMPLE_MS       100U
@@ -182,7 +190,7 @@
 #define IH_HMI_RESYNC_MS          3000U
 /* Visible build identifier for field diagnostics. */
 #if IH_TEMPERATURE_OUTER_LOOP
-#define IH_FW_DIAG_VERSION        120222U
+#define IH_FW_DIAG_VERSION        120226U
 #else
 #define IH_FW_DIAG_VERSION        120219U
 #endif

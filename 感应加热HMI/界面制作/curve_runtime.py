@@ -1,14 +1,19 @@
 """Render MCU-owned one-second history without a short, scrolling HMI buffer.
 
 Packets contain up to 16 nonnegative int32 values: 7-bit time delta and three
-8-bit pixel heights. 255 breaks a trace. Only horizontal pixel runs compress;
-all samples remain in MCU RAM. Epochs reject packets queued before navigation.
+8-bit pixel heights. 255 marks a missing sample. Only horizontal pixel runs
+compress; all samples remain in MCU RAM. Epochs reject older views.
 """
+MAX_TRACE_GAP = 3
+
+
 def install(pages, g, windows, rgb, draw, blue, green, teal):
     g.update(curvePage=255,curveEpoch=0,freezeSec=0,plotCut=-1,
              plotPage=255,plotEpoch=0,plotReset=0,plotStart=0,plotCount=0,plotRun=0,
              runId=0,seenRun=0,axisLo=0,axisHi=1500,plotYLo=0,plotYHi=1500,plotTick=0,
-             plotSec=0,plotPrevX=0,plotY0=255,plotY1=255,plotY2=255)
+             plotSec=0)
+    for index in range(3):
+        g.update({f'plotX{index}': 0, f'plotY{index}': 255, f'plotT{index}': 0, f'plotGap{index}': 0})
     for i in range(16):g[f'cv{i}']=0
     expands={}
     def axis_label(dst,scale):
@@ -69,7 +74,9 @@ def install(pages, g, windows, rgb, draw, blue, green, teal):
                     'click bView,0','tFoot.txt="已恢复实时"'])
         code=[f'if(plotPage=={p.pid}&&curvePage=={p.pid}&&plotEpoch==curveEpoch&&plotRun==runId&&plotCount>=0&&plotCount<=16)',
               '{',f'if({lo}>=0&&{hi}<=86400&&{hi}>{lo})','{',f'span={hi}-{lo}',
-              'if(plotReset==1)','{','plotY0=255','plotY1=255','plotY2=255']
+              'if(plotReset==1)','{']
+        for j in range(3):
+            code += [f'plotY{j}=255',f'plotGap{j}=0']
         code += axes('plotYLo','plotYHi')
         code += [f'covx {lo},{m["xt"][0]}.txt,0,0',f'covx {hi},{m["xt"][2]}.txt,0,0',
                  f'tmp={lo}+{hi}','tmp=tmp/2',f'covx tmp,{m["xt"][1]}.txt,0,0',
@@ -82,10 +89,14 @@ def install(pages, g, windows, rgb, draw, blue, green, teal):
                      f'if(plotSec>={lo}&&plotSec<={hi})','{',f'nx=plotSec-{lo}',f'nx=nx*{w}/span+{x}']
             for j,color in enumerate(colors):
                 code += [f'py=cv{i}/{256**j}','py=py%256','if(py<=176)','{',f'ny={y+h}-py',
-                         f'if(plotY{j}<=176)','{',f'px=plotPrevX',f'tmp={y+h}-plotY{j}',
+                         f'tmp=plotSec-plotT{j}',f'if(plotGap{j}==1&&tmp>{MAX_TRACE_GAP})',
+                         '{',f'plotY{j}=255','}',
+                         f'if(plotY{j}<=176)','{',f'px=plotX{j}',f'tmp={y+h}-plotY{j}',
                          f'line px,tmp,nx,ny,{rgb(color)}','}else','{',
-                         f'line nx,ny,nx,ny,{rgb(color)}','}',f'plotY{j}=py','}else','{',f'plotY{j}=255','}']
-            code += ['plotPrevX=nx','}','}']
+                         f'line nx,ny,nx,ny,{rgb(color)}','}',
+                         f'plotX{j}=nx',f'plotY{j}=py',f'plotT{j}=plotSec',f'plotGap{j}=0',
+                         '}else','{',f'plotGap{j}=1','}']
+            code += ['}','}']
         code += ['}','}']
         p.button('bCurve','',0,0,16,16,font=3,code='\r\n'.join(code))
         p.load.insert(0,'vis bCurve,0')

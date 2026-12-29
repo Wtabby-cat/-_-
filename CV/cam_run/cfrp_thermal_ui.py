@@ -9,6 +9,7 @@ from PyQt5 import QtCore as C, QtGui as G, QtWidgets as W
 
 SERIES = (("设定温度", "#1760ad"), ("区域平均", "#007b70"),
           ("区域最高", "#ac481c"), ("区域最低", "#7548a1"))
+MAX_TRACE_GAP = 3.0
 
 
 def setup_app(app):
@@ -20,7 +21,9 @@ def setup_app(app):
             families = set(G.QFontDatabase().families())
     for name in ("Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "PingFang SC"):
         if name in families:
-            app.setFont(G.QFont(name, 10))
+            font = G.QFont(name)
+            font.setPixelSize(14)
+            app.setFont(font)
             break
     app.setStyleSheet(STYLE)
 
@@ -166,7 +169,10 @@ class TemperatureChart(W.QWidget):
     def paintEvent(self, event):
         painter = G.QPainter(self)
         painter.setRenderHint(G.QPainter.Antialiasing)
-        plot = C.QRectF(50, 26, self.width() - 68, self.height() - 66)
+        font = painter.font()
+        font.setPixelSize(13)
+        painter.setFont(font)
+        plot = C.QRectF(50, 30, self.width() - 76, self.height() - 76)
         steps_end = sum(s for _, s in self.stages)
         elapsed = self.points[-1][0] if self.points else 0
         # Preview the full plan before a run; expand with actual elapsed time
@@ -234,15 +240,15 @@ class TemperatureChart(W.QWidget):
             last = None
             for sec, stats, _ in self.points:
                 if stats is None:
-                    previous = None
                     continue
                 last = coords(sec, stats[i])
-                if previous is None or sec-previous > 1.05:
+                if previous is None or sec-previous > MAX_TRACE_GAP:
                     path.moveTo(last)
                 else:
                     path.lineTo(last)
                 previous = sec
             painter.setPen(G.QPen(G.QColor(color), 1.7))
+            painter.setBrush(C.Qt.NoBrush)
             painter.drawPath(path)
             if last is not None:
                 painter.setBrush(G.QColor(color))
@@ -260,7 +266,7 @@ def panel():
 
 
 STYLE = """
-QWidget { color:#152c39; }
+QWidget { color:#152c39; font-size:14px; }
 QWidget#root { background:#edf3f5; }
 QFrame#header { background:#123440; }
 QLabel#title { color:white; font-size:22px; font-weight:700; }

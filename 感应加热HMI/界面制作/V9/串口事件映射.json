@@ -107,7 +107,7 @@
       "page": 1,
       "id": 12,
       "name": "bplim",
-      "label": "50",
+      "label": "300",
       "touch": "65 01 0C 00 FF FF FF",
       "requests": []
     },
@@ -131,7 +131,7 @@
       "page": 1,
       "id": 23,
       "name": "btg1",
-      "label": "60",
+      "label": "40",
       "touch": "65 01 17 00 FF FF FF",
       "requests": []
     },
@@ -139,7 +139,7 @@
       "page": 1,
       "id": 25,
       "name": "bhd1",
-      "label": "600",
+      "label": "60",
       "touch": "65 01 19 00 FF FF FF",
       "requests": []
     },
@@ -155,7 +155,7 @@
       "page": 1,
       "id": 29,
       "name": "btg2",
-      "label": "90",
+      "label": "30",
       "touch": "65 01 1D 00 FF FF FF",
       "requests": []
     },
@@ -163,7 +163,7 @@
       "page": 1,
       "id": 31,
       "name": "bhd2",
-      "label": "1800",
+      "label": "30",
       "touch": "65 01 1F 00 FF FF FF",
       "requests": []
     },
@@ -179,7 +179,7 @@
       "page": 1,
       "id": 35,
       "name": "btg3",
-      "label": "120",
+      "label": "30",
       "touch": "65 01 23 00 FF FF FF",
       "requests": []
     },
@@ -187,7 +187,7 @@
       "page": 1,
       "id": 37,
       "name": "bhd3",
-      "label": "3600",
+      "label": "30",
       "touch": "65 01 25 00 FF FF FF",
       "requests": []
     },
@@ -203,7 +203,7 @@
       "page": 1,
       "id": 41,
       "name": "btg4",
-      "label": "120",
+      "label": "30",
       "touch": "65 01 29 00 FF FF FF",
       "requests": []
     },
@@ -211,7 +211,7 @@
       "page": 1,
       "id": 43,
       "name": "bhd4",
-      "label": "300",
+      "label": "30",
       "touch": "65 01 2B 00 FF FF FF",
       "requests": []
     },
@@ -227,7 +227,7 @@
       "page": 1,
       "id": 47,
       "name": "btg5",
-      "label": "120",
+      "label": "30",
       "touch": "65 01 2F 00 FF FF FF",
       "requests": []
     },
@@ -235,7 +235,7 @@
       "page": 1,
       "id": 49,
       "name": "bhd5",
-      "label": "300",
+      "label": "30",
       "touch": "65 01 31 00 FF FF FF",
       "requests": []
     },
@@ -251,7 +251,7 @@
       "page": 1,
       "id": 53,
       "name": "btg6",
-      "label": "120",
+      "label": "30",
       "touch": "65 01 35 00 FF FF FF",
       "requests": []
     },
@@ -259,7 +259,7 @@
       "page": 1,
       "id": 55,
       "name": "bhd6",
-      "label": "300",
+      "label": "30",
       "touch": "65 01 37 00 FF FF FF",
       "requests": []
     },
@@ -275,7 +275,7 @@
       "page": 1,
       "id": 59,
       "name": "btg7",
-      "label": "120",
+      "label": "30",
       "touch": "65 01 3B 00 FF FF FF",
       "requests": []
     },
@@ -283,7 +283,7 @@
       "page": 1,
       "id": 61,
       "name": "bhd7",
-      "label": "300",
+      "label": "30",
       "touch": "65 01 3D 00 FF FF FF",
       "requests": []
     },
@@ -299,7 +299,7 @@
       "page": 1,
       "id": 65,
       "name": "btg8",
-      "label": "120",
+      "label": "30",
       "touch": "65 01 41 00 FF FF FF",
       "requests": []
     },
@@ -307,7 +307,7 @@
       "page": 1,
       "id": 67,
       "name": "bhd8",
-      "label": "300",
+      "label": "30",
       "touch": "65 01 43 00 FF FF FF",
       "requests": []
     },
@@ -323,7 +323,7 @@
       "page": 1,
       "id": 71,
       "name": "btg9",
-      "label": "120",
+      "label": "30",
       "touch": "65 01 47 00 FF FF FF",
       "requests": []
     },
@@ -331,7 +331,7 @@
       "page": 1,
       "id": 73,
       "name": "bhd9",
-      "label": "300",
+      "label": "30",
       "touch": "65 01 49 00 FF FF FF",
       "requests": []
     },
@@ -347,7 +347,7 @@
       "page": 1,
       "id": 77,
       "name": "btg10",
-      "label": "120",
+      "label": "30",
       "touch": "65 01 4D 00 FF FF FF",
       "requests": []
     },
@@ -355,7 +355,7 @@
       "page": 1,
       "id": 79,
       "name": "bhd10",
-      "label": "300",
+      "label": "30",
       "touch": "65 01 4F 00 FF FF FF",
       "requests": []
     },
@@ -371,7 +371,7 @@
       "page": 1,
       "id": 83,
       "name": "btg11",
-      "label": "120",
+      "label": "30",
       "touch": "65 01 53 00 FF FF FF",
       "requests": []
     },
@@ -379,7 +379,7 @@
       "page": 1,
       "id": 85,
       "name": "bhd11",
-      "label": "300",
+      "label": "30",
       "touch": "65 01 55 00 FF FF FF",
       "requests": []
     },
@@ -395,7 +395,7 @@
       "page": 1,
       "id": 89,
       "name": "btg12",
-      "label": "120",
+      "label": "30",
       "touch": "65 01 59 00 FF FF FF",
       "requests": []
     },
@@ -403,7 +403,7 @@
       "page": 1,
       "id": 91,
       "name": "bhd12",
-      "label": "300",
+      "label": "30",
       "touch": "65 01 5B 00 FF FF FF",
       "requests": []
     },
@@ -411,76 +411,52 @@
       "page": 1,
       "id": 92,
       "name": "bAdd",
-      "label": "插入温段",
+      "label": "恢复管件温段",
       "touch": "65 01 5C 00 FF FF FF",
       "requests": []
     },
     {
       "page": 1,
-      "id": 93,
-      "name": "bRemove",
-      "label": "删除选中",
-      "touch": "65 01 5D 00 FF FF FF",
-      "requests": []
-    },
-    {
-      "page": 1,
-      "id": 94,
-      "name": "bPrev",
-      "label": "上一页",
-      "touch": "65 01 5E 00 FF FF FF",
-      "requests": []
-    },
-    {
-      "page": 1,
-      "id": 95,
-      "name": "bNext",
-      "label": "下一页",
-      "touch": "65 01 5F 00 FF FF FF",
-      "requests": []
-    },
-    {
-      "page": 1,
-      "id": 106,
+      "id": 104,
       "name": "bSave",
       "label": "保存方案",
-      "touch": "65 01 6A 00 FF FF FF",
+      "touch": "65 01 68 00 FF FF FF",
       "requests": [
         4
       ]
     },
     {
       "page": 1,
-      "id": 107,
+      "id": 105,
       "name": "bApply",
       "label": "应用参数",
-      "touch": "65 01 6B 00 FF FF FF",
+      "touch": "65 01 69 00 FF FF FF",
       "requests": [
         3
       ]
     },
     {
       "page": 1,
-      "id": 108,
+      "id": 106,
       "name": "bOpt0",
       "label": "LADRC",
-      "touch": "65 01 6C 00 FF FF FF",
+      "touch": "65 01 6A 00 FF FF FF",
       "requests": []
     },
     {
       "page": 1,
-      "id": 109,
+      "id": 107,
       "name": "bOpt1",
       "label": "PID",
-      "touch": "65 01 6D 00 FF FF FF",
+      "touch": "65 01 6B 00 FF FF FF",
       "requests": []
     },
     {
       "page": 1,
-      "id": 110,
+      "id": 108,
       "name": "bOpt2",
       "label": "模糊自抗扰",
-      "touch": "65 01 6E 00 FF FF FF",
+      "touch": "65 01 6C 00 FF FF FF",
       "requests": []
     },
     {
@@ -699,7 +675,7 @@
       "page": 3,
       "id": 37,
       "name": "bplim",
-      "label": "50",
+      "label": "300",
       "touch": "65 03 25 00 FF FF FF",
       "requests": []
     },
@@ -1189,16 +1165,16 @@
       "id": 1,
       "var": "plim",
       "label": "功率上限",
-      "initial": 50,
+      "initial": 300,
       "unit": "W",
       "low": 1,
-      "high": 9999
+      "high": 300
     },
     {
       "id": 2,
       "var": "tg1",
       "label": "温段1目标温度",
-      "initial": 60,
+      "initial": 40,
       "unit": "℃",
       "low": 1,
       "high": 999
@@ -1207,7 +1183,7 @@
       "id": 3,
       "var": "hd1",
       "label": "温段1保温时间",
-      "initial": 600,
+      "initial": 60,
       "unit": "s",
       "low": 1,
       "high": 9999
@@ -1216,7 +1192,7 @@
       "id": 4,
       "var": "tg2",
       "label": "温段2目标温度",
-      "initial": 90,
+      "initial": 30,
       "unit": "℃",
       "low": 1,
       "high": 999
@@ -1225,7 +1201,7 @@
       "id": 5,
       "var": "hd2",
       "label": "温段2保温时间",
-      "initial": 1800,
+      "initial": 30,
       "unit": "s",
       "low": 1,
       "high": 9999
@@ -1234,7 +1210,7 @@
       "id": 6,
       "var": "tg3",
       "label": "温段3目标温度",
-      "initial": 120,
+      "initial": 30,
       "unit": "℃",
       "low": 1,
       "high": 999
@@ -1243,7 +1219,7 @@
       "id": 7,
       "var": "hd3",
       "label": "温段3保温时间",
-      "initial": 3600,
+      "initial": 30,
       "unit": "s",
       "low": 1,
       "high": 9999
@@ -1252,7 +1228,7 @@
       "id": 8,
       "var": "tg4",
       "label": "温段4目标温度",
-      "initial": 120,
+      "initial": 30,
       "unit": "℃",
       "low": 1,
       "high": 999
@@ -1261,7 +1237,7 @@
       "id": 9,
       "var": "hd4",
       "label": "温段4保温时间",
-      "initial": 300,
+      "initial": 30,
       "unit": "s",
       "low": 1,
       "high": 9999
@@ -1270,7 +1246,7 @@
       "id": 10,
       "var": "tg5",
       "label": "温段5目标温度",
-      "initial": 120,
+      "initial": 30,
       "unit": "℃",
       "low": 1,
       "high": 999
@@ -1279,7 +1255,7 @@
       "id": 11,
       "var": "hd5",
       "label": "温段5保温时间",
-      "initial": 300,
+      "initial": 30,
       "unit": "s",
       "low": 1,
       "high": 9999
@@ -1288,7 +1264,7 @@
       "id": 12,
       "var": "tg6",
       "label": "温段6目标温度",
-      "initial": 120,
+      "initial": 30,
       "unit": "℃",
       "low": 1,
       "high": 999
@@ -1297,7 +1273,7 @@
       "id": 13,
       "var": "hd6",
       "label": "温段6保温时间",
-      "initial": 300,
+      "initial": 30,
       "unit": "s",
       "low": 1,
       "high": 9999
@@ -1306,7 +1282,7 @@
       "id": 14,
       "var": "tg7",
       "label": "温段7目标温度",
-      "initial": 120,
+      "initial": 30,
       "unit": "℃",
       "low": 1,
       "high": 999
@@ -1315,7 +1291,7 @@
       "id": 15,
       "var": "hd7",
       "label": "温段7保温时间",
-      "initial": 300,
+      "initial": 30,
       "unit": "s",
       "low": 1,
       "high": 9999
@@ -1324,7 +1300,7 @@
       "id": 16,
       "var": "tg8",
       "label": "温段8目标温度",
-      "initial": 120,
+      "initial": 30,
       "unit": "℃",
       "low": 1,
       "high": 999
@@ -1333,7 +1309,7 @@
       "id": 17,
       "var": "hd8",
       "label": "温段8保温时间",
-      "initial": 300,
+      "initial": 30,
       "unit": "s",
       "low": 1,
       "high": 9999
@@ -1342,7 +1318,7 @@
       "id": 18,
       "var": "tg9",
       "label": "温段9目标温度",
-      "initial": 120,
+      "initial": 30,
       "unit": "℃",
       "low": 1,
       "high": 999
@@ -1351,7 +1327,7 @@
       "id": 19,
       "var": "hd9",
       "label": "温段9保温时间",
-      "initial": 300,
+      "initial": 30,
       "unit": "s",
       "low": 1,
       "high": 9999
@@ -1360,7 +1336,7 @@
       "id": 20,
       "var": "tg10",
       "label": "温段10目标温度",
-      "initial": 120,
+      "initial": 30,
       "unit": "℃",
       "low": 1,
       "high": 999
@@ -1369,7 +1345,7 @@
       "id": 21,
       "var": "hd10",
       "label": "温段10保温时间",
-      "initial": 300,
+      "initial": 30,
       "unit": "s",
       "low": 1,
       "high": 9999
@@ -1378,7 +1354,7 @@
       "id": 22,
       "var": "tg11",
       "label": "温段11目标温度",
-      "initial": 120,
+      "initial": 30,
       "unit": "℃",
       "low": 1,
       "high": 999
@@ -1387,7 +1363,7 @@
       "id": 23,
       "var": "hd11",
       "label": "温段11保温时间",
-      "initial": 300,
+      "initial": 30,
       "unit": "s",
       "low": 1,
       "high": 9999
@@ -1396,7 +1372,7 @@
       "id": 24,
       "var": "tg12",
       "label": "温段12目标温度",
-      "initial": 120,
+      "initial": 30,
       "unit": "℃",
       "low": 1,
       "high": 999
@@ -1405,7 +1381,7 @@
       "id": 25,
       "var": "hd12",
       "label": "温段12保温时间",
-      "initial": 300,
+      "initial": 30,
       "unit": "s",
       "low": 1,
       "high": 9999

@@ -181,7 +181,10 @@ def validate_range(low, high):
         raise ValueError("标定上下限必须为有限数值且上限大于下限")
 
 
-def colorbar_values(frame, pixels, colorbar):
+MAX_LAB_DISTANCE = 12
+
+
+def colorbar_values(frame, pixels, colorbar, interpolate=False, *, with_distance=False):
     col, top, bottom, t_min, t_max = colorbar
     if not all(float(v).is_integer() for v in (col, top, bottom)):
         raise ValueError("色标中心列、顶行、底行须为整数像素坐标")
@@ -195,11 +198,26 @@ def colorbar_values(frame, pixels, colorbar):
     palette = np.median(frame[top:bottom + 1, col - 2:col + 3], axis=1)
     palette_lab = cv2.cvtColor(palette[:, None].astype(np.float32) / 255, cv2.COLOR_BGR2LAB)
     pixels_lab = cv2.cvtColor(pixels[:, None].astype(np.float32) / 255, cv2.COLOR_BGR2LAB)
-    distances, indices = cv2.batchDistance(
-        pixels_lab[:, 0], palette_lab[:, 0], cv2.CV_32F, normType=cv2.NORM_L2, K=1
-    )
     scale = np.linspace(t_max, t_min, len(palette))
-    return scale[indices[distances <= 12]]
+    colors = palette_lab[:, 0]
+    if interpolate:
+        # H.264 chroma subsampling leaves gaps near the white end. Only
+        # bridge adjacent rows. Never extrapolate past the current scale.
+        gaps = np.linalg.norm(np.diff(colors, axis=0), axis=1)
+        rows = np.flatnonzero((gaps > 6) & (gaps < 45))
+        if rows.size:
+            weights = np.arange(1, 8, dtype=np.float32) / 8
+            samples = colors[rows, None] + weights[None, :, None] * (
+                colors[rows + 1, None] - colors[rows, None])
+            colors = np.vstack((colors, samples.reshape(-1, 3)))
+            extra = scale[rows, None] + weights * (scale[rows+1, None]-scale[rows, None])
+            scale = np.concatenate((scale, extra.ravel()))
+    distances, indices = cv2.batchDistance(
+        pixels_lab[:, 0], colors, cv2.CV_32F, normType=cv2.NORM_L2, K=1
+    )
+    if with_distance:
+        return scale[indices[:, 0]], distances[:, 0]
+    return scale[indices[distances <= MAX_LAB_DISTANCE]]
 
 
 def print_temperatures(preview, gray_source, temperatures, roi, mask, calibration, colorbar):

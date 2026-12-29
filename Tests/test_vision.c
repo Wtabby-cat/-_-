@@ -5,6 +5,21 @@
 #include "ih_program.h"
 #include "ih_vision.h"
 #include "ih_thermal_loop.h"
+volatile uint32_t dbg_power_using_compensation,dbg_power_state;
+volatile float dbg_power_filtered_w;
+#if IH_PIPE_FIXTURE
+#include "ih_app.h"
+#include "ih_tracking.h"
+#include "ih_power.h"
+PowerError Power_Error(void) { return POWER_REVERSE; }
+volatile uint32_t dbg_pwm_en,dbg_bus_valid=1,dbg_trip_phase_reject=9;
+volatile float dbg_bus_v=22.1f,dbg_trip_bus_v=22.0f,dbg_trip_phase_quality_i=0.18218f;
+static IhState state;
+IhState App_State(void) { return state; }
+uint32_t App_StartBlockReasons(void) { return IH_START_WINDOW; }
+TrackState Tracking_State(void) { return TRACK_OFF; }
+TrackError Tracking_Error(void) { return TRACK_SIGNAL; }
+#endif
 
 static void inject(const char *packet)
 {
@@ -36,19 +51,41 @@ int main(void)
 #endif
   Vision_Task(tick,1,100,1,0);
 #if IH_TEMPERATURE_OUTER_LOOP
-  expect_sent("$S,1,1,100,200,0,1,60,4*CAB2\n");
+  expect_sent("$S,1,1,100,200,0,1,40,4*27DA\n");
 #else
   expect_sent("$S,1,1,100,200,0,1*61E8\n");
 #endif
   Vision_Task(tick+1,1,100,1,0);
+#if IH_TEMPERATURE_OUTER_LOOP
+  expect_sent("$P,1,0,2,40,60*BF57\n");
+#else
   expect_sent("$P,1,0,3,60,600*FBF4\n");
+#endif
 #if IH_TEMPERATURE_OUTER_LOOP
   ThermalLoop_Start(t.mean_c,t.sample_tick);
   Vision_Task(220,1,100,1,0);
-  expect_sent("$S,1,1,100,220,0,1,60,1*3AA4\n");
+  expect_sent("$S,1,1,100,220,0,1,40,1*D7CC\n");
   ThermalLoop_Stop();
   Vision_Task(300,1,100,0,0);
   expect_sent("$S,1,0,100,300,0,1,0,0*265C\n");
+  Vision_Task(500,1,100,0,0);
+  expect_sent("$S,1,0,100,500,0,1,0,0*D7A8\n");
+  Vision_Task(501,1,100,0,0);
+  expect_sent("$M,1,0,300,0,0,0,501*3127\n");
+#if IH_PIPE_FIXTURE
+  Vision_Task(502,1,100,0,0);
+  expect_sent("$D,1,502,0,4096,221,0,0,0,0,0*BB1D\n");
+  state=IH_FAULT;
+  Vision_Task(503,1,100,0,IH_FAULT_TRACK);
+  HAL_UART_TxCpltCallback(&huart2);
+  Vision_Task(504,1,100,0,IH_FAULT_TRACK);
+  expect_sent("$D,1,504,3,0,220,0,0,1,9,182*6D86\n");
+  dbg_trip_bus_v=21.8f; dbg_trip_phase_quality_i=0.129801f;
+  Vision_Task(505,1,100,0,IH_FAULT_POWER);
+  HAL_UART_TxCpltCallback(&huart2);
+  Vision_Task(506,1,100,0,IH_FAULT_POWER);
+  expect_sent("$D,1,506,3,0,218,0,0,2,9,130*7488\n");
+#endif
   Vision_Task(UINT32_MAX,UINT32_MAX,UINT32_MAX,0,UINT32_MAX);
   expect_sent("$S,4294967295,0,4294967295,4294967295,FFFFFFFF,1,0,0*EC46\n");
 #else

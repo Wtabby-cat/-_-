@@ -62,7 +62,7 @@ int Power_Start(uint32_t now,float watts,float ceiling)
 {
   if (!Power_SetTargetW(watts) || !Power_SetLimitW(ceiling)) { Fail(POWER_CONFIG); return 0; }
   state=POWER_WAIT_LOCK; error=POWER_OK; seen=was_locked=reverse_tracking=allow_startup=0U;
-  last_sequence=0; last_sample=control_tick=now; reference=filtered=integral=0;
+  last_sequence=0; last_sample=control_tick=now; reference=filtered=integral=last_feedback=0;
   acquired=0U; filtered_bus=0.0f;
 #if IH_SAMPLE_REL_DELAY_NS != 0U
   run_start_tick=now;
@@ -169,7 +169,11 @@ void Power_Task(uint32_t now,const Measurement *m,int locked,float target_lag_de
      ) {
     allow_startup=0; was_locked=0; state=POWER_WAIT_LOCK;
     if (!reverse_tracking) { reverse_tracking=1; reverse_since=m->power_sample_tick; }
-    if (m->power_sample_tick-reverse_since>=IH_POWER_REVERSE_MS) { Fail(POWER_REVERSE); return; }
+    if (m->power_sample_tick-reverse_since>=IH_POWER_REVERSE_MS) {
+      /* A raw trip can precede the first valid compensated sample. */
+      last_feedback=raw<IH_POWER_REVERSE_W ? raw : feedback;
+      Fail(POWER_REVERSE); return;
+    }
     Publish(); return; /* never take abs(P) or increase with reversed feedback */
   }
   reverse_tracking=0;

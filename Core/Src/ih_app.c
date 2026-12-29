@@ -26,6 +26,9 @@ static uint8_t uv_tracking;
 static uint32_t uv_since;
 static uint32_t pwm_prime_tick;
 static uint8_t pwm_priming;
+#if IH_PIPE_FIXTURE
+static uint8_t primed_probe;
+#endif
 volatile uint32_t dbg_relay, dbg_pwm_en, dbg_ovp, dbg_ocp;
 volatile uint32_t dbg_ovp_fault, dbg_ocp_fault, dbg_zc_i, dbg_zc_v, dbg_state, dbg_fault_mask;
 volatile uint32_t dbg_app_init_stage, dbg_start_block;
@@ -172,6 +175,13 @@ static uint32_t PresentFaults(uint8_t check_running)
   in.hw_ov = (uint8_t)dbg_ovp; in.hw_oc = (uint8_t)dbg_ocp;
   in.running = check_running;
   flags = Protection_Evaluate(&protection, &in);
+#if IH_TEMPERATURE_OUTER_LOOP
+  /* Additional low-voltage fixture guards. Never relax saved limits. */
+  if (Program_IsPipe(Program_Get()) && check_running) {
+    if (m.bus_valid && (m.bus_peak_v>=50.0f || m.bus_v>=50.0f)) flags|=IH_FAULT_OV;
+    if (m.adc_valid && m.current_peak_a>=25.0f) flags|=IH_FAULT_OC;
+  }
+#endif
   /* UV uses the DC mean; preserve software OV against any sampled peak. */
   if (m.bus_valid && protection.ov > 0 && m.bus_peak_v >= (float)protection.ov) flags |= IH_FAULT_OV;
   return flags;
@@ -191,6 +201,7 @@ static uint32_t TemperatureFault(const WorkpieceTemperature *m, uint32_t now)
 {
   if (!m->valid || !m->region_valid || now-m->sample_tick>=IH_WORKPIECE_STALE_MS)
     return IH_FAULT_TEMP_LOST;
+  if (Program_IsPipe(Program_Get()) && m->high_c>=50.0f) return IH_FAULT_WORKPIECE_HOT;
   if (m->high_c>=(float)protection.ot3) return IH_FAULT_WORKPIECE_HOT;
   return 0U;
 }
@@ -201,6 +212,7 @@ static void TemperatureTask(void)
   uint32_t now=HAL_GetTick(), fault;
   float delivered_w=0.0f, request;
   Measurement_Get(&m);
+  if (Program_IsPipe(Program_Get()) && now-start_tick>=600000U) { App_Stop(); return; }
   fault=TemperatureFault(&m.workpiece,now);
   if (state==IH_WAIT_REGION) {
     /* Use a new region packet from this START request. During the wait the
@@ -249,11 +261,30 @@ static uint32_t QualifyRunningUV(uint32_t faults)
     faults &= ~IH_FAULT_UV;
   return faults;
 }
+#if IH_PIPE_FIXTURE
+static uint32_t PipeStartBlocks(const Measurement *m)
+{
+  uint32_t blocked=0U;
+  if (Program_NeedsConfirmation() || !Program_IsPipe(Program_Get())) blocked|=IH_START_PROGRAM;
+  if (Tracking_Lower100()>IH_LOW_BUS_PROBE100 || Tracking_Upper100()<=IH_LOW_BUS_PROBE100)
+    blocked|=IH_START_SWEEP;
+  if (!m->bus_valid || !isfinite(m->bus_v) || HAL_GetTick()-m->bus_sample_tick>=IH_BUS_STALE_MS)
+    blocked|=IH_START_BUS;
+  /* Bus voltage selects the ramp. Never combine a prepared PWM ramp with
+   * a different tracking profile if the selection changes during priming. */
+  else if (pwm_priming && dbg_bench_active!=2U &&
+           (Tracking_StartupPhase10(m->bus_v)==IH_LOW_BUS_PROBE_PHASE10)!=primed_probe) blocked|=IH_START_BUS;
+  return blocked;
+}
+#endif
 uint32_t App_StartBlockReasons(void)
 {
   Measurement m;
   uint32_t blocked = 0U;
   Measurement_Get(&m);
+#if IH_PIPE_FIXTURE
+  blocked |= PipeStartBlocks(&m);
+#endif
   if (!Protection_ParamsValid(&protection)) blocked |= IH_START_PARAMS;
   if (!m.adc_valid || !m.power_valid || m.adc_clipped || !isfinite(m.active_power_w) ||
       (uint32_t)(HAL_GetTick()-m.power_sample_tick)>=IH_POWER_STALE_MS) blocked |= IH_START_ADC;
@@ -430,6 +461,14 @@ void App_Task(void)
     if (!clear_tracking) { clear_tracking = 1U; clear_since = now; }
   } else clear_tracking = 0U;
 #if IH_TEMPERATURE_OUTER_LOOP
+  /* A stale bus sample while selecting an ROI cancels the request. */
+#if IH_PIPE_FIXTURE
+  if (state==IH_WAIT_REGION) {
+    Measurement_Get(&start_sample);
+    dbg_start_block=PipeStartBlocks(&start_sample);
+    if (dbg_start_block!=0U) App_Stop();
+  }
+#endif
   if (HeatingActive()) TemperatureTask();
 #endif
   if (state == IH_PRECHARGE) {
@@ -439,10 +478,21 @@ void App_Task(void)
       faults = PresentFaults(1U);
       Trip(faults ? faults : IH_FAULT_BUS);
     }
+#if IH_PIPE_FIXTURE
+    /* Recheck after ROI, on coast restart and through the final prime tick.
+     * Never arm a delayed start or silently fall back to a different ramp. */
+    else if ((dbg_start_block=PipeStartBlocks(&start_sample))!=0U) {
+      App_Stop();
+    }
+#endif
     else if (dbg_relay && (uint32_t)(now - relay_tick) >= IH_RELAY_SETTLE_MS) {
       if (!pwm_priming) {
-        if (!Pwm_PrepareAt(Tracking_Upper100(),dbg_bench_active==2U ? dbg_bench_probe_phase10 :
-                           Tracking_StartupPhase10(start_sample.bus_v))) Error_Handler();
+        uint32_t phase10=dbg_bench_active==2U ? dbg_bench_probe_phase10 :
+                         Tracking_StartupPhase10(start_sample.bus_v);
+#if IH_PIPE_FIXTURE
+        primed_probe=(phase10==IH_LOW_BUS_PROBE_PHASE10);
+#endif
+        if (!Pwm_PrepareAt(Tracking_Upper100(),phase10)) Error_Handler();
         __HAL_HRTIM_SETCOUNTER(&hhrtim1, HRTIM_TIMERINDEX_MASTER, 0U);
         __HAL_HRTIM_SETCOUNTER(&hhrtim1, HRTIM_TIMERINDEX_TIMER_A, 0U);
         __HAL_HRTIM_SETCOUNTER(&hhrtim1, HRTIM_TIMERINDEX_TIMER_B, 0U);

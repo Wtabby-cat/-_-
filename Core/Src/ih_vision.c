@@ -3,6 +3,13 @@
 #include "ih_program.h"
 #include "ih_workpiece.h"
 #include "ih_thermal_loop.h"
+#include "ih_power.h"
+#if IH_PIPE_FIXTURE
+#include "ih_app.h"
+#include "ih_tracking.h"
+#include <math.h>
+static uint32_t diagnostic_tick, diagnostic_faults;
+#endif
 #include <stdio.h>
 
 #if IH_WORKPIECE_UART_ENABLED
@@ -11,6 +18,9 @@ static char input[FRAME_SIZE];
 static uint8_t used, reading;
 static uint32_t status_tick, last_run, last_faults;
 static uint32_t plan_tick, plan_revision;
+#if IH_TEMPERATURE_OUTER_LOOP
+static uint32_t details_tick;
+#endif
 static uint8_t status_sent, last_recording, next_stage;
 #if IH_TEMPERATURE_OUTER_LOOP
 static ThermalPhase last_thermal_phase;
@@ -126,6 +136,38 @@ void Vision_Task(uint32_t now,uint32_t run_id,uint32_t start_tick,uint8_t record
     }
     return;
   }
+#if IH_TEMPERATURE_OUTER_LOOP
+  if (now-details_tick>=500U) {
+    long watts100=dbg_power_using_compensation ? (long)(dbg_power_filtered_w*100.0f) :
+                  dbg_power_state==POWER_OFF ? 0L : -1L;
+    len=snprintf(frame,sizeof(frame),"$M,%lu,%ld,%ld,%ld,%lu,%ld,%lu",
+                 (unsigned long)revision,(long)p->mode,(long)p->power_limit_w,
+                 (long)(ThermalLoop_PowerW()*100.0f+0.5f),(unsigned long)dbg_thermal_hold_ms,watts100,(unsigned long)now);
+    if (Publish(frame,len)) details_tick=now;
+    return;
+  }
+#endif
+#if IH_PIPE_FIXTURE
+  /* A separate diagnostic packet keeps old S/P/M receivers compatible.
+   * Send first-trip evidence even after StopBridge has cleared the PWM. */
+  if (now-diagnostic_tick>=500U || diagnostic_faults!=faults) {
+    uint32_t blocked=App_State()==IH_IDLE ? App_StartBlockReasons() : 0U;
+    float bus=faults ? dbg_trip_bus_v : dbg_bus_v;
+    float quality=dbg_trip_phase_quality_i;
+    int tracking_fault=(faults & IH_FAULT_TRACK)!=0U;
+    int power_fault=(faults & IH_FAULT_POWER)!=0U;
+    long bus10=(faults || dbg_bus_valid) && isfinite(bus) && bus>=0 && bus<1000 ?
+               (long)(bus*10.0f+0.5f) : -1L;
+    len=snprintf(frame,sizeof(frame),"$D,%lu,%lu,%u,%lu,%ld,%u,%u,%u,%u,%u",
+                 (unsigned long)run_id,(unsigned long)now,(unsigned)App_State(),
+                 (unsigned long)blocked,bus10,(unsigned)dbg_pwm_en,(unsigned)Tracking_State(),
+                 tracking_fault ? (unsigned)Tracking_Error() : power_fault ? (unsigned)Power_Error() : 0U,
+                 (tracking_fault || power_fault) ? (unsigned)dbg_trip_phase_reject : 0U,
+                 (tracking_fault || power_fault) && quality>=0 && quality<=1 ? (unsigned)(quality*1000+0.5f) : 0U);
+    if (Publish(frame,len)) { diagnostic_tick=now; diagnostic_faults=faults; }
+    return;
+  }
+#endif
   if (revision!=plan_revision) { plan_revision=revision; next_stage=0U; }
   else if (next_stage>=(unsigned)p->count && now-plan_tick>=1000U) next_stage=0U;
   if (next_stage<(unsigned)p->count) {

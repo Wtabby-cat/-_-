@@ -20,6 +20,24 @@ virtualFolder:
           folders:
             - name: Core
               files:
+                - path: ../Core/Src/ih_runtime.c
+                - path: ../Core/Src/ih_pwm.c
+                - path: ../Core/Src/ih_app.c
+                - path: ../Core/Src/ih_temperature.c
+                - path: ../Core/Src/ih_program.c
+                - path: ../Core/Src/ih_workpiece.c
+                - path: ../Core/Src/ih_vision.c
+                - path: ../Core/Src/ih_uart.c
+                - path: ../Core/Src/ih_measurement.c
+                - path: ../Core/Src/ih_phase.c
+                - path: ../Core/Src/ih_tracking.c
+                - path: ../Core/Src/ih_power.c
+                - path: ../Core/Src/ih_thermal_loop.c
+                - path: ../Core/Src/ih_protection.c
+                - path: ../Core/Src/ih_hmi.c
+                - path: ../Core/Src/ih_history.c
+                - path: ../Core/Src/ih_protocol.c
+                - path: ../Core/Src/ih_settings.c
                 - path: ../Core/Src/main.c
                 - path: ../Core/Src/stm32g4xx_it.c
                 - path: ../Core/Src/stm32g4xx_hal_msp.c
@@ -56,6 +74,9 @@ virtualFolder:
           files:
             - path: ../Core/Src/system_stm32g4xx.c
           folders: []
+    - name: ::CMSIS
+      files: []
+      folders: []
 dependenceList: []
 outDir: build
 miscInfo:
@@ -135,8 +156,8 @@ targets:
             - id: 1
               isChecked: true
               mem:
-                size: ""
-                startAddr: ""
+                size: "0x20000"
+                startAddr: "0x20000000"
               noInit: false
               tag: IRAM
             - id: 2
@@ -172,11 +193,11 @@ targets:
               isChecked: true
               isStartup: true
               mem:
-                size: ""
-                startAddr: ""
+                size: "0x7e000"
+                startAddr: "0x8000000"
               tag: IROM
             - id: 2
-              isChecked: true
+              isChecked: false
               isStartup: false
               mem:
                 size: "0x0"

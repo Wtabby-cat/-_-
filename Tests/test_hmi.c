@@ -39,6 +39,9 @@ static unsigned screen_raw1, screen_raw2;
 static int start_ok=1;
 volatile uint32_t dbg_pwm_phase10=600;
 static int program_reply, program_invalid, program_gets;
+#if IH_PIPE_FIXTURE
+static int restored;
+#endif
 static int screen_target, screen_power, screen_flags, screen_temp_mv, screen_angle;
 static int screen_workpiece, screen_component1, screen_component2;
 static int screen_phase, phase_connected=1;
@@ -90,9 +93,16 @@ static void screen_command(const char *cmd)
         ++program_gets;
         if(!strcmp(cmd+4,"flo")) numeric(search_low);
         else if(!strcmp(cmd+4,"fhi")) numeric(search_high);
-        else if(!strcmp(cmd+4,"nseg")) numeric(program_invalid ? 13 : 2);
+        else if(!strcmp(cmd+4,"nseg")) numeric(program_invalid ? (IH_PIPE_FIXTURE ? 3 : 13) : 2);
         else if(!strcmp(cmd+4,"mode")) numeric(1);
-        else if(!strcmp(cmd+4,"plim")) numeric(900);
+        else if(!strcmp(cmd+4,"plim")) numeric(300);
+#if IH_PIPE_FIXTURE
+        else if(!strcmp(cmd+4,"tg1")) numeric(40);
+        else if(!strcmp(cmd+4,"hd1")) numeric(60);
+        else if(!strcmp(cmd+4,"tg2")) numeric(program_invalid ? 120 : 30);
+        else if(!strcmp(cmd+4,"hd2")) numeric(program_invalid ? 300 : 30);
+        else if(!strcmp(cmd+4,"tg3") || !strcmp(cmd+4,"hd3")) numeric(30);
+#endif
         else if(!strncmp(cmd+4,"tg",2)) numeric(80);
         else if(!strncmp(cmd+4,"hd",2)) numeric(300);
         else assert(0);
@@ -101,6 +111,12 @@ static void screen_command(const char *cmd)
       else for(i=0;i<6;++i) if(!strcmp(cmd+4,keys[i])) numeric(edited[i]);
     }
   }
+#if IH_PIPE_FIXTURE
+  if(!strcmp(cmd,"nseg=2")) restored|=1;
+  if(!strcmp(cmd,"tg2=30")) restored|=2;
+  if(!strcmp(cmd,"hd2=30")) restored|=4;
+  if(!strcmp(cmd,"click bTable,0")) restored|=8;
+#endif
   if(!strncmp(cmd,"msgCode=",8)) last_message=atoi(cmd+8);
   if(!strncmp(cmd,"msgA=",5)) message_a=atoi(cmd+5);
   if(!strncmp(cmd,"msgB=",5)) message_b=atoi(cmd+5);
@@ -271,6 +287,23 @@ int main(int argc,char **argv)
   assert(dbg_hmi_rx_bytes>0 && dbg_hmi_rx_frames>0 && dbg_hmi_tx_bytes>0);
   assert(dbg_hmi_page==0 && dbg_hmi_link==1);
   assert(screen_fw==IH_FW_DIAG_VERSION);
+#if IH_PIPE_FIXTURE
+  if(argc>1 && !strcmp(argv[1],"pipe_hmi")) {
+    screen_page=1; program_reply=1; program_invalid=1; step(1500);
+    { uint8_t edit_stage[]={0xA5,0x5A,2,1,0,3,0,0,0,255,255,255}; receive(edit_stage,sizeof(edit_stage)); }
+    step(100); assert(Program_NeedsConfirmation());
+    restored=0; request(1,3); step(6500);
+    assert(program_gets==27 && Program_NeedsConfirmation() && restored==15);
+    assert(last_message==HMI_MSG_PROGRAM_INVALID && Program_Revision()==1);
+    screen_page=3; step(1500); request(3,3); step(2000);
+    assert(Program_NeedsConfirmation() && Program_Revision()==1);
+    screen_page=1; program_invalid=0; step(1500); request(1,3); step(6500);
+    assert(!Program_NeedsConfirmation() && Program_Revision()==2 && Program_Get()->mode==HEAT_PID);
+    assert(last_message==HMI_MSG_PROGRAM_APPLIED && Program_IsPipe(Program_Get()));
+    puts("PASS: HMI restores 40/30, rejects inserted 120 and requires program confirmation");
+    return 0;
+  }
+#endif
   assert(screen_target==600 && screen_power==0);
   assert(!(screen_flags&32));
   assert((screen_flags&(2|4|256|512|1024|2048))==(2|4|256|512|1024|2048) && !(screen_flags&(1|64)));
@@ -308,7 +341,7 @@ int main(int argc,char **argv)
   { uint8_t changed[]={0xA5,0x5A,2,1,2,81,0,0,0,255,255,255}; receive(changed,sizeof(changed)); }
   step(2000); assert(last_message==HMI_MSG_SAVE_CHANGED && Program_Get()->target_c[0]==80);
   screen_page=3; step(1500); before=(unsigned)program_gets;
-  request(3,3); step(2000); assert((unsigned)program_gets==before+1 && Program_Get()->power_limit_w==900);
+  request(3,3); step(2000); assert((unsigned)program_gets==before+1 && Program_Get()->power_limit_w==300);
   program_reply=0; get_calls=0;
   receive(edit,sizeof(edit)); step(100); assert(saves==0);
   screen_page=5; step(1500);
@@ -379,7 +412,15 @@ int main(int argc,char **argv)
   assert(dbg_hmi_last_error==(HAL_UART_ERROR_FE|HAL_UART_ERROR_ORE));
   assert((dbg_hmi_error_bits&HAL_UART_ERROR_FE)!=0 && (dbg_hmi_error_bits&HAL_UART_ERROR_ORE)!=0);
   assert(label_writes==0 && state==IH_IDLE);
-  state=IH_RUNNING; huart1.ErrorCode=HAL_UART_ERROR_NE;
+  state=IH_RUNNING;
+  {
+    uint8_t echo[]={0x66,screen_page,255,255,255};
+    receive(echo,2); huart1.ErrorCode=HAL_UART_ERROR_NE;
+    receive(echo+2,1); huart1.ErrorCode=HAL_UART_ERROR_NONE;
+    HAL_UART_ErrorCallback(&huart1); receive(echo+3,2); step(100);
+    assert(state==IH_RUNNING && Hmi_LinkHealthy() && dbg_hmi_last_error==HAL_UART_ERROR_NE);
+  }
+  huart1.ErrorCode=HAL_UART_ERROR_NE;
   HAL_UART_ErrorCallback(&huart1); step(2000);
   assert(state==IH_FAULT && (faults&IH_FAULT_COM) && dbg_hmi_fault_source==IH_HMI_FAULT_RX);
   assert(last_message==HMI_MSG_COM_FAILED && (dbg_hmi_error_bits&HAL_UART_ERROR_NE));

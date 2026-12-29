@@ -20,6 +20,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'HMI tests failed' }
     & ./tmp/test_hmi.exe curves
     if ($LASTEXITCODE -ne 0) { throw 'HMI history replay/queue tests failed' }
+    & gcc @flags -UIH_TEMPERATURE_OUTER_LOOP -UIH_LOW_BUS_STARTUP -UIH_SAMPLE_REL_DELAY_NS @includeArgs Tests/test_hmi.c Core/Src/ih_hmi.c Core/Src/ih_thermal_loop.c Core/Src/ih_history.c Core/Src/ih_protocol.c Core/Src/ih_protection.c Core/Src/ih_program.c Core/Src/ih_uart.c Core/Src/ih_workpiece.c -o tmp/test_hmi_pipe.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Pipe HMI compilation failed' }
+    & ./tmp/test_hmi_pipe.exe pipe_hmi
+    if ($LASTEXITCODE -ne 0) { throw 'Pipe HMI program recovery failed' }
     & gcc @flags @includeArgs Tests/test_history.c Core/Src/ih_history.c -o tmp/test_history.exe
     if ($LASTEXITCODE -ne 0) { throw 'History test compilation failed' }
     & ./tmp/test_history.exe
@@ -56,10 +60,20 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Temperature cascade compilation failed' }
     & ./tmp/test_app_thermal.exe temperature_cascade
     if ($LASTEXITCODE -ne 0) { throw 'Temperature cascade start/coast/fault test failed' }
+    & gcc @flags -UIH_TEMPERATURE_OUTER_LOOP -UIH_LOW_BUS_STARTUP -UIH_SAMPLE_REL_DELAY_NS @includeArgs Tests/test_app.c Core/Src/ih_protection.c Core/Src/ih_program.c Core/Src/ih_history.c Core/Src/ih_tracking.c Core/Src/ih_power.c Core/Src/ih_thermal_loop.c Core/Src/ih_phase.c -o tmp/test_pipe_start.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Pipe startup compilation failed' }
+    & ./tmp/test_pipe_start.exe pipe_start
+    if ($LASTEXITCODE -ne 0) { throw 'Pipe startup test failed' }
+    & ./tmp/test_pipe_start.exe pipe_replay
+    if ($LASTEXITCODE -ne 0) { throw 'Pipe startup field replay failed' }
     & gcc @flags @includeArgs Tests/test_thermal_loop.c Core/Src/ih_thermal_loop.c -o tmp/test_thermal_loop.exe
     if ($LASTEXITCODE -ne 0) { throw 'Thermal model test compilation failed' }
     & ./tmp/test_thermal_loop.exe
     if ($LASTEXITCODE -ne 0) { throw 'Thermal controller/hold-time model test failed' }
+    & gcc @flags -UIH_TEMPERATURE_OUTER_LOOP @includeArgs Tests/test_pipe.c Core/Src/ih_program.c Core/Src/ih_thermal_loop.c -o tmp/test_pipe.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Pipe model compilation failed' }
+    & ./tmp/test_pipe.exe | Set-Content -Encoding ascii tmp/pipe_model.csv
+    if ($LASTEXITCODE -ne 0) { throw 'Pipe model failed' }
     & gcc @flags @includeArgs Tests/test_pwm.c -o tmp/test_pwm.exe
     if ($LASTEXITCODE -ne 0) { throw 'PWM test compilation failed' }
     & ./tmp/test_pwm.exe
@@ -112,7 +126,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Vision protocol test compilation failed' }
     & ./tmp/test_vision.exe
     if ($LASTEXITCODE -ne 0) { throw 'Vision protocol tests failed' }
-    & gcc @flags -UIH_TEMPERATURE_OUTER_LOOP @includeArgs Tests/test_vision.c Core/Src/ih_vision.c Core/Src/ih_workpiece.c Core/Src/ih_uart.c Core/Src/ih_program.c Core/Src/ih_thermal_loop.c -o tmp/test_vision_thermal.exe
+    & gcc @flags -UIH_TEMPERATURE_OUTER_LOOP -UIH_LOW_BUS_STARTUP @includeArgs Tests/test_vision.c Core/Src/ih_vision.c Core/Src/ih_workpiece.c Core/Src/ih_uart.c Core/Src/ih_program.c Core/Src/ih_thermal_loop.c -o tmp/test_vision_thermal.exe
     if ($LASTEXITCODE -ne 0) { throw 'Temperature status protocol test compilation failed' }
     & ./tmp/test_vision_thermal.exe
     if ($LASTEXITCODE -ne 0) { throw 'Temperature status protocol tests failed' }

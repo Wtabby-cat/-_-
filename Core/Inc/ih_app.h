@@ -13,6 +13,9 @@ typedef enum { IH_IDLE, IH_PRECHARGE, IH_RUNNING, IH_FAULT, IH_COAST, IH_WAIT_RE
 #define IH_START_LATCHED  (1UL << 7)
 #define IH_START_LINK     (1UL << 8)
 #define IH_START_STATE    (1UL << 9)
+#define IH_START_PROGRAM  (1UL << 10)
+#define IH_START_SWEEP    (1UL << 11)
+#define IH_START_WINDOW   (1UL << 12)
 void App_Init(void);
 void App_Task(void);
 void App_Stop(void);

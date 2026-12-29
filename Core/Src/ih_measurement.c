@@ -43,6 +43,15 @@ static uint8_t phase_seen, phase_good;
 static uint8_t callback_injected_busy;
 static uint32_t phase_fit_reject;
 static uint8_t phase_diagnostics_frozen;
+static uint8_t first_half_start;
+volatile uint16_t dbg_phase_dma_restarts, dbg_phase_trace_count;
+/* Each 12+12 bit pair in the PRIVATE fit buffer has two spare nibbles.
+ * Use these for 32 short records, without growing RAM or changing the
+ * published ADC words. Both phase and aligned power mask to 12 bits. */
+#define ADC_PAIR_MASK 0x0FFF0FFFU
+#if IH_PHASE_SAMPLES != 256U
+#error Review phase trace capacity for the new snapshot length
+#endif
 /* Paired ADC words: current in bits 0..11, voltage in bits 16..27.
  * Copy while the fit owns phase_pairs; DMA may capture the next window after. */
 volatile uint32_t dbg_phase_pairs[IH_PHASE_SAMPLES];
@@ -144,6 +153,15 @@ void Measurement_Init(void)
     Error_Handler();
 }
 
+static int DmaOwnsHalf(uint32_t start)
+{
+  uint32_t left;
+  if (!hadc1.DMA_Handle) return 0; /* host fixture */
+  left=__HAL_DMA_GET_COUNTER(hadc1.DMA_Handle);
+  return start==0U ? (left==0U || left>IH_ADC_BUF_SIZE/2U) :
+                     (left>0U && left<=IH_ADC_BUF_SIZE/2U);
+}
+
 static void ProcessBlock(uint32_t start, uint32_t length)
 {
   uint32_t i, raw, curr = 0U, volt = 0U, peak = 0U;
@@ -162,14 +180,24 @@ static void ProcessBlock(uint32_t start, uint32_t length)
      * hardware busy interval disrupts sampling. Reject its first resume block
      * too; it may still contain samples from before the pause. */
     if (injected_busy || callback_injected_busy || callback_epoch != injection_epoch) phase_capture = 1U;
-    else {
+    else if ((phase_capture==2U && start==first_half_start) || DmaOwnsHalf(start)) {
+      /* A missed half or late callback cannot form a contiguous fit. */
+      ++dbg_phase_dma_restarts;
+      phase_capture=1U;
+    } else {
       uint32_t offset = phase_capture == 2U ? length : 0U;
+      if (!offset) first_half_start=(uint8_t)start;
       if (phase_capture == 2U) {
         Measurement_ReadPhaseClock(phase_clock);
         phase_clock[6]=(start+length)%IH_ADC_BUF_SIZE;
       }
-      for (i=0U; i<length; ++i) phase_pairs[offset+i] = dma_buffer[start+i];
-      if (phase_capture == 2U) {
+      for (i=0U; i<length; ++i)
+        phase_pairs[offset+i]=(phase_pairs[offset+i]&~ADC_PAIR_MASK) | (dma_buffer[start+i]&ADC_PAIR_MASK);
+      __DMB();
+      if (DmaOwnsHalf(start)) {
+        ++dbg_phase_dma_restarts;
+        phase_capture=1U;
+      } else if (phase_capture == 2U) {
         phase_tick = HAL_GetTick();
         __DMB();
         phase_capture = 3U;
@@ -230,7 +258,10 @@ void Measurement_SetFrequency(uint32_t frequency100)
 }
 
 void Measurement_SetPhaseDiagnosticsFrozen(uint8_t frozen)
-{ phase_diagnostics_frozen=frozen; }
+{
+  if (!frozen) dbg_phase_trace_count=0U;
+  phase_diagnostics_frozen=frozen;
+}
 
 #if IH_SAMPLE_REL_DELAY_NS != 0U
 static void AlignedPower(uint32_t now,uint32_t captured)
@@ -274,10 +305,10 @@ static void AlignedPower(uint32_t now,uint32_t captured)
 }
 #endif
 
-static void PhaseTask(uint32_t now)
+static void PhaseTask(uint32_t now, uint8_t ready)
 {
   uint32_t reject;
-  if (phase_capture == 3U) {
+  if (ready) {
     PhaseResult result;
     uint32_t captured = phase_tick;
     phase_capture = 4U; /* keep the snapshot immutable during the fit */
@@ -302,12 +333,10 @@ static void PhaseTask(uint32_t now)
     measured.phase_frequency100=phase_frequency100;
     if (!phase_diagnostics_frozen) {
       uint32_t i;
-      for (i=0U; i<IH_PHASE_SAMPLES; ++i) dbg_phase_pairs[i]=phase_pairs[i];
+      for (i=0U; i<IH_PHASE_SAMPLES; ++i) dbg_phase_pairs[i]=phase_pairs[i]&ADC_PAIR_MASK;
       for (i=0U; i<IH_PHASE_CLOCK_WORDS; ++i) dbg_phase_clock[i]=phase_clock[i];
       dbg_phase_pairs_sequence=measured.phase_sequence;
     }
-    __DMB();
-    phase_capture = 1U;
   }
   if (!measured.adc_valid) reject=PHASE_ADC_INVALID;
   else if (!IH_CURRENT_SENSOR_CONNECTED) reject=PHASE_CT_DISABLED;
@@ -316,17 +345,45 @@ static void PhaseTask(uint32_t now)
   else if ((uint32_t)(now-phase_result_tick)>=IH_ADC_STALE_MS) reject=PHASE_STALE;
   else reject=phase_fit_reject;
   measured.phase_valid = reject==PHASE_OK && phase_good;
+  if (ready && !phase_diagnostics_frozen) {
+    /* Eight bytes per fit. tick16, frequency12 + reject4, quality in %,
+     * raw angle offset by 180 degrees in tenths, signed broad-band power
+     * offset by 204.7 W in tenths. 0xff / 0xfff mean unavailable. */
+    uint32_t base=(dbg_phase_trace_count%32U)*8U, i;
+    uint32_t q=dbg_phase_quality_i>=0 && dbg_phase_quality_i<=1 ?
+               (uint32_t)(100.0f*dbg_phase_quality_i+0.5f) : 255U;
+    uint32_t angle=fabsf(measured.phase_deg)<=180.0f ?
+                   (uint32_t)(1800.5f+10.0f*measured.phase_deg) : 4095U;
+    uint32_t watts=measured.power_valid && fabsf(measured.active_power_w)<=204.7f ?
+                   (uint32_t)(2047.5f+10.0f*measured.active_power_w) : 4095U;
+    uint32_t fields[2];
+    if (phase_fit_reject!=PHASE_OK && phase_fit_reject!=PHASE_CURRENT_QUALITY &&
+        phase_fit_reject!=PHASE_VOLTAGE_QUALITY) { q=255U; angle=4095U; }
+    fields[0]=(phase_result_tick&65535U) | ((phase_frequency100&4095U)<<16) | (reject<<28);
+    fields[1]=q | (angle<<8) | (watts<<20);
+    for (i=0U;i<8U;i++) {
+      uint32_t byte=fields[i/4U]>>((i%4U)*8U);
+      phase_pairs[base+i]=(phase_pairs[base+i]&ADC_PAIR_MASK) |
+                          ((byte&15U)<<12) | ((byte&240U)<<24);
+    }
+    __DMB();
+    ++dbg_phase_trace_count;
+  }
+  if (ready) { __DMB(); phase_capture=1U; }
   dbg_phase_reject=reject;
   dbg_phase_deg = measured.phase_deg; dbg_phase_valid = measured.phase_valid;
 }
 
 void Measurement_Task(void)
 {
-  uint32_t now = HAL_GetTick(), count, peak, mask, power_tick;
+  uint32_t now, count, peak, mask, power_tick;
   uint64_t si, sv;
   int64_t siv, sdi, sdv;
-  uint8_t clipped;
+  uint8_t clipped, ready, seen;
   mask = __get_PRIMASK(); __disable_irq();
+  /* Keep the age calculation and snapshot on the same side of a DMA IRQ.
+   * Otherwise a newer tick can underflow now - last_adc_tick. */
+  now=HAL_GetTick(); ready=phase_capture==3U; seen=adc_seen;
   count = sample_count; si = current_sum2; sv = voltage_sum2; peak = peak_counts;
   power_tick = last_adc_tick;
   siv = product_sum; sdi = current_sum; sdv = voltage_sum; clipped = sample_clipped;
@@ -354,10 +411,10 @@ void Measurement_Task(void)
     measured.voltage_rms_v = sqrtf(ac_v2) * k / IH_RESONANT_SCALE;
     measured.current_peak_a = (float)peak * IH_ADC_VREF_V / 4095.0f / IH_CURRENT_SCALE;
   }
-  measured.adc_valid = adc_seen && !adc_error && (uint32_t)(now - last_adc_tick) < IH_ADC_STALE_MS;
+  measured.adc_valid = seen && !adc_error && (uint32_t)(now - power_tick) < IH_ADC_STALE_MS;
   measured.current_valid = measured.adc_valid && IH_CURRENT_SENSOR_CONNECTED;
   measured.power_valid = measured.current_valid && !measured.adc_clipped;
-  PhaseTask(now);
+  PhaseTask(now,ready);
 #if IH_SAMPLE_REL_DELAY_NS != 0U
   measured.compensated_power_valid=measured.power_valid && measured.phase_valid && aligned_seen &&
     (uint32_t)(now-measured.compensated_power_tick)<IH_POWER_STALE_MS;

@@ -1,6 +1,7 @@
 """CFRP thermal monitor. Run this file with Python 3.8+ on the PC."""
 
 import argparse
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 import sys
@@ -14,17 +15,42 @@ import numpy as np
 from PyQt5 import QtCore as C, QtGui as G, QtWidgets as W
 from PyQt5.QtSerialPort import QSerialPort, QSerialPortInfo
 
-from camera_discovery import CameraDialog
+from camera_discovery import CameraDialog, CameraTask
 import cfrp_thermal_ui as ui
+import fotric_focus
+from fotric_legend import read_legend
 import thermal_data as thermal
-from vision_link import Decoder, MASK32, Plan, Recording, Status, frame, setpoint
+from vision_link import Decoder, MASK32, PIPE_STAGES, Plan, Status, drive_message, frame, setpoint
+from run_media import RunRecording, MODES
 
 HERE = Path(__file__).resolve().parent
 STALE_FRAME = 1.0
+MEASUREMENT_HANDOFF = 0.25
+
+
+class ScaleGuard:
+    """Avoid treating a static white plateau as an absolute measurement."""
+
+    def __init__(self):
+        self.key = None
+        self.start = None
+
+    def check(self, sample, legend, captured_at):
+        if legend is None or sample.stats is None:
+            return sample
+        key = sample.region, legend[-1]
+        if not sample.at_scale_top:
+            self.key = None
+        elif key != self.key:
+            self.key, self.start = key, captured_at
+        elif captured_at - self.start >= 1.0:
+            return replace(sample, stats=None, preview_stats=sample.stats,
+                           source="选区持续贴近色标上限 · 仅预览，已暂停反馈")
+        return sample
 
 
 class VideoReader(threading.Thread):
-    """Capture/decode in the background and keep only the most recent frame."""
+    """Capture/decode in the background for the GUI's next refresh."""
 
     def __init__(self, *, url=None, folder=None):
         super().__init__(daemon=True)
@@ -50,6 +76,11 @@ class VideoReader(threading.Thread):
         rgb = np.ascontiguousarray(cv2.cvtColor(sample.image, cv2.COLOR_BGR2RGB))
         with self.lock:
             if selection_revision == self.selection_revision:
+                if (sample.stats is None and sample.preview_stats is None and
+                        self.latest is not None and self.latest[2].stats is not None and
+                        sample.image.shape == self.latest[2].image.shape and
+                        captured_at - self.latest[0] < MEASUREMENT_HANDOFF):
+                    return
                 self.latest = captured_at, rgb, sample
 
     def take(self):
@@ -81,20 +112,39 @@ class VideoReader(threading.Thread):
         if self.folder is not None:
             self.matrices()
             return
+        while not self.stop.is_set():
+            self.read_stream()
+            if not self.stop.is_set():
+                with self.lock:
+                    self.latest = None
+                self.stop.wait(1.0)
+
+    def read_stream(self):
         capture = cv2.VideoCapture()
         try:
             # The 628C can take more than four seconds to send H.264 headers in-band.
             params = [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 12000, cv2.CAP_PROP_READ_TIMEOUT_MSEC, 2500]
             if not capture.open(self.url, cv2.CAP_FFMPEG, params):
-                self.error = "连接失败，请核对相机网络与 RTSP 地址"
+                self.error = "相机暂无视频，请确认网线和电源已接好"
                 return
+            next_estimate_at = 0.0
+            guard = ScaleGuard()
             while not self.stop.is_set():
                 valid, image = capture.read()
                 if not valid or image is None:
                     self.error = "视频流已中断"
                     return
+                captured_at = time.monotonic()
+                if captured_at < next_estimate_at:
+                    continue
+                colorbar = read_legend(image)
+                if colorbar is not None:
+                    next_estimate_at = captured_at + 0.08
                 selection, selection_revision = self.selection_state()
-                self.publish(thermal.live_analysis(image, selection=selection), selection_revision, time.monotonic())
+                sample = thermal.live_analysis(image, selection=selection, colorbar=colorbar)
+                sample = guard.check(sample, colorbar, captured_at)
+                self.publish(sample, selection_revision, captured_at)
+                self.error = ""
         except cv2.error:
             self.error = "OpenCV 无法读取这一路热像"
         finally:
@@ -139,9 +189,11 @@ class BoardLink(C.QObject):
             self.lost.emit(message)
 
     def send_temperature(self, stats):
-        if self.serial.isOpen() and self.serial.bytesToWrite() == 0:
-            mean, high, low = (round(t*100) for t in stats)
-            self.serial.write(frame(f"T,{mean},{high},{low}"))
+        if not self.serial.isOpen() or self.serial.bytesToWrite() != 0:
+            return False
+        mean, high, low = (round(t*100) for t in stats)
+        payload = frame(f"T,{mean},{high},{low}")
+        return self.serial.write(payload) == len(payload)
 
 
 class JobSignals(C.QObject):
@@ -171,13 +223,19 @@ class FotricWindow(W.QMainWindow):
         self.data_dir = Path(data_dir)
         self.images_dir = self.data_dir / "images"
         self.captures_dir = self.data_dir / "captures"
-        self.record = Recording(self.data_dir / "heating")
+        self.record = RunRecording(self.data_dir / "heating")
         self.plan = Plan()
         self.board_status = None
+        self.drive_detail = ""
+        self.drive_at = 0.0
         self.status_at = self.last_log_at = self.last_send_at = self.last_log_frame = 0.0
+        self.last_sent_frame = 0.0
         self.serial_online = False
         self.auto_port = auto_port
         self.reader = self.sample = self.image_job = None
+        self.focus_cancel = None
+        self.focus_until = 0.0
+        self.recent_measurement = None
         self.region_selection = None
         self.image_path = None
         self.sample_at = 0.0
@@ -221,10 +279,13 @@ class FotricWindow(W.QMainWindow):
         self.camera_state = ui.label("未连接相机", "muted")
         self.camera_button = W.QPushButton("连接相机", clicked=self.connect_rtsp)
         self.camera_button.setToolTip("搜索局域网相机，也可手动输入 RTSP 地址")
+        self.focus_button = W.QPushButton("自动对焦", clicked=self.start_focus)
+        self.focus_button.setEnabled(False)
+        self.focus_button.setToolTip("停机时对当前 FOTRIC 管件机位执行一次光学自动对焦")
         for widget in (self.ports, self.serial_button, self.serial_state):
             strip.addWidget(widget)
         strip.addStretch()
-        for widget in (self.camera_state, self.camera_button):
+        for widget in (self.camera_state, self.focus_button, self.camera_button):
             strip.addWidget(widget)
         links_body.addLayout(strip)
         main.addWidget(links)
@@ -269,6 +330,9 @@ class FotricWindow(W.QMainWindow):
         self.clock = ui.label("等待 HMI 启动", "muted")
         title.addWidget(self.clock)
         right.addLayout(title)
+        self.drive_label = ui.label("", "muted")
+        self.drive_label.setWordWrap(True)
+        right.addWidget(self.drive_label)
         self.chart = ui.TemperatureChart()
         right.addWidget(self.chart, 1)
         cards = W.QHBoxLayout()
@@ -279,7 +343,7 @@ class FotricWindow(W.QMainWindow):
             body.setContentsMargins(8, 5, 8, 6)
             body.setSpacing(2)
             legend = ui.label(f"●  {name}")
-            legend.setStyleSheet(f"color:{color};font-weight:600")
+            legend.setStyleSheet(f"color:{color};font-size:13px;font-weight:600")
             body.addWidget(legend)
             value = ui.label("—")
             value.setStyleSheet("font-size:20px;font-weight:600")
@@ -343,6 +407,9 @@ class FotricWindow(W.QMainWindow):
             self.open_port(self.ports.currentData())
 
     def link_lost(self, reason):
+        self.drive_detail = ""
+        self.drive_label.clear()
+        self.serial_state.setToolTip("")
         self.serial_state.setText(reason)
         self.serial_button.setText("连接主控")
         if self.serial_online:
@@ -352,9 +419,42 @@ class FotricWindow(W.QMainWindow):
                 self.statusBar().showMessage(str(exc))
         self.serial_online = False
 
+    def show_drive(self):
+        status = self.board_status
+        warning = ""
+        if self.plan.stages and self.plan.stages != PIPE_STAGES:
+            warning = "管件温段不符，请核对 40℃×60秒、30℃×30秒"
+        detail = self.drive_detail
+        if not detail and status and status.faults & 4:
+            detail = "搜频或锁相故障，逆变已停"
+        self.drive_label.setText("  ".join(filter(None, (warning, detail))))
+        self.drive_label.setStyleSheet("color:#dc7437" if warning or (status and status.faults)
+                                       or "禁止启动" in detail else "")
+
     def on_packet(self, fields):
         now = time.monotonic()
         try:
+            if fields[0] == "D" and self.serial_online:
+                self.drive_detail = drive_message(fields, self.board_status)
+                self.drive_at = now
+                self.show_drive()
+                return
+            if fields[0] == "M" and len(fields) == 8:
+                revision, mode, ceiling, requested, hold, feedback, tick = map(int, fields[1:])
+                status = self.board_status
+                if (status and revision == status.revision and 0 <= mode <= 2 and
+                        1 <= ceiling <= 300 and 0 <= requested <= ceiling*100):
+                    measured = "缺测" if feedback == -1 else f"{feedback/100:.1f} W"
+                    self.serial_state.setToolTip(
+                        f"{MODES[mode]} · 设定上限 {ceiling} W · 请求 {requested/100:.1f} W · "
+                        f"反馈 {measured} · 保温 {hold/1000:.1f} s")
+                    elapsed = ((tick-status.start_ms) & MASK32)/1000
+                    if status.recording and elapsed <= status.elapsed + 1:
+                        try:
+                            self.record.details(elapsed, mode, ceiling, requested, hold, feedback)
+                        except OSError as exc:
+                            self.statusBar().showMessage(f"无法写入功率记录 {exc}")
+                return
             if fields[0] == "P":
                 if self.plan.consume(fields):
                     try:
@@ -369,7 +469,14 @@ class FotricWindow(W.QMainWindow):
             if self.board_status and ((status.now_ms-self.board_status.now_ms) & MASK32) > 0x7FFFFFFF:
                 self.record.finish("主控重启")
                 self.plan = Plan()
+            old = self.board_status
+            if (not old or (old.run, old.recording, old.faults, old.revision) !=
+                    (status.run, status.recording, status.faults, status.revision)
+                    or now-self.drive_at > 1.5):
+                self.drive_detail = ""
             self.board_status, self.status_at = status, now
+            if status.recording and self.focus_cancel is not None:
+                self.focus_cancel.set()
             self.serial_online = True
             self.serial_state.setText(f"{self.link.serial.portName()} · 主控在线")
             old_revision = self.plan.revision
@@ -384,6 +491,7 @@ class FotricWindow(W.QMainWindow):
                 self.last_log_at = 0.0
                 self.last_log_frame = now-status.elapsed
             self.chart.running = status.recording
+            self.show_drive()
             if status.faults:
                 self.clock.setText(f"板端故障 0x{status.faults:X}")
             elif not status.recording:
@@ -395,6 +503,7 @@ class FotricWindow(W.QMainWindow):
             self.statusBar().showMessage(f"无法写入温度记录：{exc}")
 
     def update_plan(self):
+        self.show_drive()
         self.chart.stages = self.plan.stages
         self.record.set_plan(self.plan.stages)
         self.chart.update()
@@ -435,15 +544,53 @@ class FotricWindow(W.QMainWindow):
         self.camera_button.setText("断开相机" if url else "连接相机")
 
     def stop_camera(self):
+        if self.focus_cancel is not None:
+            self.focus_cancel.set()
+        self.focus_button.setEnabled(False)
         if self.reader is not None:
             self.reader.stop.set()
             self.reader = None
         self.sample = None
+        self.recent_measurement = None
         self.region_selection = None
         self.image_view.clear_frame()
         self.camera_state.setText("未连接相机")
         self.camera_state.setToolTip("")
         self.camera_button.setText("连接相机")
+
+    def can_focus(self, now):
+        if self.focus_cancel is not None or now < self.focus_until or self.record.file:
+            return False
+        if self.board_status and self.board_status.recording:
+            return False
+        if self.link.serial.isOpen() and (not self.serial_online or now - self.status_at > 1.5):
+            return False
+        return (self.reader is not None and fotric_focus.is_station(self.reader.url)
+                and not self.reader.error and self.sample is not None and now - self.sample_at <= STALE_FRAME
+                and self.image_stack.currentWidget() is self.image_view and not self.image_view.selecting)
+
+    def start_focus(self):
+        if not self.can_focus(time.monotonic()):
+            return
+        url, cancel = self.reader.url, threading.Event()
+        self.focus_cancel = cancel
+        self.recent_measurement = None
+        self.focus_button.setEnabled(False)
+        self.focus_button.setText("调焦中…")
+        task = CameraTask(lambda: fotric_focus.autofocus(url, cancel))
+        task.signals.done.connect(self.focus_finished)
+        C.QThreadPool.globalInstance().start(task)
+
+    @C.pyqtSlot(object, str)
+    def focus_finished(self, status, error):
+        cancelled = self.focus_cancel.is_set()
+        self.focus_cancel = None
+        self.focus_button.setText("自动对焦")
+        # Never relay frames acquired during a lens move, including when a
+        # request was sent but its acknowledgement was lost.
+        self.focus_until = time.monotonic() + 3.0
+        if not cancelled:
+            self.statusBar().showMessage(error or f"相机已受理自动对焦（{status}），请观察管件边缘", 8000)
 
     def can_edit_region(self):
         status = self.board_status if self.serial_online else None
@@ -458,6 +605,7 @@ class FotricWindow(W.QMainWindow):
         self.region_selection = self.sample.image.shape[:2], region
         self.reader.set_selection(self.region_selection)
         self.sample = None
+        self.recent_measurement = None
         self.image_view.set_region(region)
 
     def clear_region(self):
@@ -467,6 +615,7 @@ class FotricWindow(W.QMainWindow):
         self.region_selection = None
         self.reader.set_selection(None)
         self.sample = None
+        self.recent_measurement = None
         self.image_view.set_region(None)
 
     def refresh(self):
@@ -475,8 +624,13 @@ class FotricWindow(W.QMainWindow):
             packet = self.reader.take()
             if packet is not None:
                 self.sample_at, rgb, self.sample = packet
+                if self.record.file and self.serial_online and self.board_status.recording:
+                    self.record.add_frame(self.elapsed(self.sample_at), self.sample)
+                    if self.record.movie and self.record.movie.error:
+                        self.statusBar().showMessage("录像失败 " + self.record.movie.error)
                 if self.image_view.original is not None and self.image_view.original.size() != C.QSize(rgb.shape[1], rgb.shape[0]):
                     self.image_view.select_region(False)
+                    self.recent_measurement = None
                 self.image_view.set_frame(rgb)
                 self.image_view.set_region(self.sample.region)
                 height, width = rgb.shape[:2]
@@ -487,7 +641,11 @@ class FotricWindow(W.QMainWindow):
                 self.stop_camera()
                 self.statusBar().showMessage(error)
             elif self.reader.error:
-                self.camera_state.setText("等候新帧")
+                if self.reader.url:
+                    self.sample = self.recent_measurement = None
+                    self.camera_state.setText("正在重连相机")
+                else:
+                    self.camera_state.setText("等候新帧")
                 self.camera_state.setToolTip(self.reader.error)
             elif self.sample is not None and now-self.sample_at > STALE_FRAME:
                 self.camera_state.setText("等候新帧")
@@ -497,9 +655,25 @@ class FotricWindow(W.QMainWindow):
             except OSError as exc:
                 self.statusBar().showMessage(str(exc))
             self.serial_online = False
+            self.serial_state.setToolTip("")
             self.serial_state.setText("等候主控状态")
+            self.drive_detail = ""
+            self.drive_label.clear()
         fresh = self.sample if self.sample and now-self.sample_at <= STALE_FRAME else None
+        self.focus_button.setEnabled(self.can_focus(now))
+        if self.focus_cancel is not None or self.sample_at < self.focus_until:
+            self.recent_measurement = None
+            if fresh is not None:
+                fresh = replace(fresh, stats=None, preview_stats=None, source="调焦期间暂停测温反馈")
         stats = fresh.stats if fresh is not None else None
+        preview = fresh.preview_stats if fresh is not None else None
+        if stats is not None:
+            self.recent_measurement = self.sample_at, fresh
+        elif preview is not None:
+            self.recent_measurement = None
+        elif self.recent_measurement is not None and now-self.recent_measurement[0] > MEASUREMENT_HANDOFF:
+            self.recent_measurement = None
+        measurement = self.recent_measurement
         viewing_live = self.image_stack.currentWidget() is self.image_view
         self.capture_button.setEnabled(fresh is not None and viewing_live)
         can_edit = self.can_edit_region() and viewing_live
@@ -511,29 +685,41 @@ class FotricWindow(W.QMainWindow):
             self.region_state.setText("在热像上拖动鼠标框住加热区")
         elif self.region_selection is not None:
             self.region_state.setText("手动区域")
-        elif fresh is not None and fresh.calibrated and stats is None:
+        elif preview is not None:
+            self.region_state.setText("未识别管件 · 全画面预览")
+        elif fresh is not None and (fresh.calibrated or fresh.estimated) and stats is None:
             self.region_state.setText("自动识别 · 未找到有效区域")
         else:
             self.region_state.setText("自动识别")
         elapsed = self.elapsed(now)
-        target = self.board_status.target_c if self.serial_online and self.board_status else None
-        waiting = self.serial_online and self.board_status is not None and self.board_status.waiting_for_region
+        status = self.board_status if self.serial_online else None
+        target = status.target_c if status else None
+        waiting = status is not None and status.waiting_for_region
         if elapsed is not None and self.serial_online and self.record.file:
             self.clock.setText("等待有效加热区域" if waiting else f"记录中  {int(elapsed)//60:02d}:{int(elapsed)%60:02d}")
             if now-self.last_log_at >= 0.2:
                 self.last_log_at = now
                 try:
-                    log_stats = stats if self.sample_at > self.last_log_frame else None
-                    if self.record.append(elapsed, log_stats, fresh.source if log_stats is not None else "无新温度帧", target):
+                    log_stats = None
+                    source = fresh.source if fresh is not None and stats is None else "无新温度帧"
+                    if measurement and measurement[0] > self.last_log_frame:
+                        log_stats = measurement[1].stats
+                        source = measurement[1].source
+                    if self.record.append(elapsed, log_stats, source, target):
                         self.chart.append(elapsed, log_stats, target)
                         if log_stats is not None:
-                            self.last_log_frame = self.sample_at
+                            self.last_log_frame = measurement[0]
                 except OSError as exc:
                     self.statusBar().showMessage(str(exc))
-        if (stats is not None and fresh.calibrated and self.serial_online and not self.image_view.selecting and
-                self.sample_at > self.last_send_at and now-self.last_send_at >= 0.2):
-            self.last_send_at = now
-            self.link.send_temperature(stats)
+        if (measurement and status is not None and not self.image_view.selecting and
+                measurement[0] > self.last_sent_frame and now-self.last_send_at >= 0.2):
+            captured_at, observed = measurement
+            captured_after_start = elapsed is not None and captured_at >= now - elapsed
+            feedback = observed.calibrated or (
+                observed.estimated and (captured_after_start or status.needs_temperature_to_reset)
+            )
+            if feedback and self.link.send_temperature(observed.stats):
+                self.last_send_at, self.last_sent_frame = now, captured_at
         if not viewing_live:
             if self.offline is None:
                 self.show_values(None, None, f"单图预览 · {self.image_path.name}")
@@ -547,13 +733,15 @@ class FotricWindow(W.QMainWindow):
                     source = "相机未连接，请连接相机或接入测温数据源。"
                 elif fresh is None:
                     source = "还未收到有效画面，请检查相机或测温数据源的连接。"
+                elif fresh.estimated and stats is not None:
+                    source = f"{fresh.source} · 等待主控继续启动"
                 elif not fresh.calibrated:
-                    source = "已连接 RTSP 热像，等待实测温度矩阵后继续。"
+                    source = f"{fresh.source} · 等待有效温度"
                 elif stats is None:
                     source = "未识别有效加热区域，请手动框选。"
                 else:
                     source = "已取得有效区域温度，等待主控继续启动。"
-            self.show_values(target if target is not None else setpoint(self.plan.stages, elapsed or 0), stats,
+            self.show_values(target if target is not None else setpoint(self.plan.stages, elapsed or 0), stats or preview,
                              source)
 
     def elapsed(self, now):
@@ -643,7 +831,7 @@ class FotricWindow(W.QMainWindow):
         target = self.board_status.target_c if self.serial_online and self.board_status else None
         if target is None:
             target = setpoint(self.plan.stages, elapsed or 0)
-        mean, high, low = sample.stats if sample.calibrated and sample.stats is not None else (None, None, None)
+        mean, high, low = sample.stats or (None, None, None)
         height, width = sample.image.shape[:2]
         fields = (
             ("取帧时间（电脑）", frame_time.isoformat(timespec="milliseconds")),
@@ -692,6 +880,7 @@ class FotricWindow(W.QMainWindow):
         except OSError as exc:
             self.statusBar().showMessage(str(exc))
         finally:
+            self.record.wait_for_exports()
             super().closeEvent(event)
 
 
@@ -700,14 +889,21 @@ def main():
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--rtsp", help="打开指定的相机视频地址")
     source.add_argument("--radiometric-dir", type=Path, help="监看上游输出的摄氏温度矩阵目录")
+    parser.add_argument("--pipe", action="store_true", help="连接当前 320×240 旋转管件机位")
     parser.add_argument("--data-dir", type=Path, default=HERE / "data")
     args = parser.parse_args()
     W.QApplication.setAttribute(C.Qt.AA_EnableHighDpiScaling)
     app = W.QApplication(sys.argv[:1])
     ui.setup_app(app)
     window = FotricWindow(args.data_dir)
+    if args.pipe and not args.rtsp and not args.radiometric_dir:
+        from camera_discovery import Camera, FOTRIC_SERVICE, stream_url
+        args.rtsp = stream_url(Camera("628C", "192.168.1.100", FOTRIC_SERVICE))
     if args.rtsp or args.radiometric_dir:
         window.start_camera(url=args.rtsp, folder=args.radiometric_dir)
+        if args.pipe and args.rtsp:
+            window.region_selection = ((240, 320), (124, 65, 72, 92))
+            window.reader.set_selection(window.region_selection)
     window.show()
     return app.exec_()
 

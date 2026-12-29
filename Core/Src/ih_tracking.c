@@ -8,7 +8,7 @@ static TrackError error;
 static uint32_t lo,hi,started,changed,last_good,last_sequence,lock_since,acquire_since,last_control;
 static uint32_t search_timeout_ms;
 static uint8_t samples,first_high,lock_tracking,acquired;
-static uint8_t startup_sweep;
+static uint8_t startup_sweep,low_bus_search;
 static float sum_phase,frequency,last_error;
 static float lag_advance;
 volatile uint32_t dbg_track_state,dbg_track_error,dbg_track_freq100;
@@ -39,7 +39,7 @@ void Tracking_Start(uint32_t now)
   if (search_timeout_ms<IH_SEARCH_TIMEOUT_MS) search_timeout_ms=IH_SEARCH_TIMEOUT_MS;
   state=TRACK_RAMP; error=TRACK_OK; started=changed=last_good=acquire_since=last_control=now;
   last_sequence=0U; samples=lock_tracking=acquired=0U; first_high=1U; sum_phase=last_error=0;
-  startup_sweep=0U;
+  startup_sweep=low_bus_search=0U;
   lag_advance=0.0f;
   dbg_start_probe100=Pwm_Frequency100();
   frequency=(float)dbg_start_probe100; Publish();
@@ -49,14 +49,15 @@ void Tracking_Start(uint32_t now)
 }
 uint32_t Tracking_StartupPhase10(float bus_v)
 {
-  return IH_LOW_BUS_STARTUP && bus_v>=25.0f && bus_v<=30.0f &&
+  return IH_LOW_BUS_STARTUP && bus_v>=IH_LOW_BUS_MIN_V && bus_v<=IH_LOW_BUS_MAX_V &&
          lo<=IH_LOW_BUS_PROBE100 && hi>IH_LOW_BUS_PROBE100 ?
          IH_LOW_BUS_PROBE_PHASE10 : IH_PWM_FIXED_PHASE10;
 }
 void Tracking_StartAtBus(uint32_t now,float bus_v)
 {
   Tracking_Start(now);
-  startup_sweep=Tracking_StartupPhase10(bus_v)==IH_LOW_BUS_PROBE_PHASE10;
+  low_bus_search=Tracking_StartupPhase10(bus_v)==IH_LOW_BUS_PROBE_PHASE10;
+  startup_sweep=low_bus_search;
 }
 void Tracking_Stop(void)
 { state=TRACK_OFF; lock_tracking=0U; Publish(); /* retain error until next explicit start */ }
@@ -80,6 +81,13 @@ void Tracking_Task(uint32_t now,const Measurement *m)
     if (now-started>2500U) { Fail(TRACK_TIMEOUT); return; }
     if (dbg_pwm_softstart) return;
     if (startup_sweep) {
+      /* Power_Task supervises signed raw watts after tracking runs. Check
+       * the same sample before stepping down or starting the next ramp.
+       * Never reuse a pre-step window. The ramp timeout stays armed. */
+      if (!m->power_valid || !m->adc_valid || m->adc_clipped ||
+          !isfinite(m->active_power_w) || m->active_power_w<IH_POWER_REVERSE_W ||
+          now-m->power_sample_tick>=IH_POWER_FRESH_MS ||
+          (int32_t)(m->power_sample_tick-changed)<=0) return;
       if (current>IH_LOW_BUS_PROBE100) {
         if (now-changed>=IH_LOW_BUS_SWEEP_MS) {
           command=current-IH_LOW_BUS_PROBE100>IH_SEARCH_STEP100 ? current-IH_SEARCH_STEP100 : IH_LOW_BUS_PROBE100;
@@ -137,7 +145,10 @@ void Tracking_Task(uint32_t now,const Measurement *m)
      * Fine capture and closed-loop tracking may adjust in either direction. */
     if (e < -IH_PLL_BAND_DEG) {
       if (current<=lo) { Fail(TRACK_RANGE); return; }
-      command=current-lo>IH_SEARCH_STEP100 ? current-IH_SEARCH_STEP100 : lo;
+      /* Widen the low-bus sweep only while there is ample phase error. */
+      uint32_t step=low_bus_search && e < -2.0f*IH_PLL_BAND_DEG ?
+                    IH_LOW_BUS_COARSE_STEP100 : IH_SEARCH_STEP100;
+      command=current-lo>step ? current-step : lo;
       SetFrequency(command,now); return;
     }
     state=TRACK_ACQUIRE; acquire_since=last_control=now; last_error=e;
