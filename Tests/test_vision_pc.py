@@ -463,7 +463,15 @@ def main():
         assert "禁止启动" in window.drive_label.text()
         for row in ("0,3,40,60", "1,3,120,300", "2,3,30,30"):
             feed(window, "P,1," + row)
-        assert "温段不符" in window.drive_label.text()
+        feed(window, "L,1,300,150,50")
+        feed(window, "D,0,505,0,8192,258,0,0,0,0,0")
+        assert "低于 50" in window.drive_label.text() and "禁止启动" in window.drive_label.text()
+        for row in ("0,2,43,45", "1,2,32,15"):
+            feed(window, "P,1," + row)
+        feed(window, "D,0,510,0,0,258,0,0,0,0,0")
+        assert "温控上限 150 W" in window.drive_label.text() and "禁止启动" not in window.drive_label.text()
+        feed(window, "L,1,80,80,50")
+        assert "温控上限" not in window.drive_label.text()
         feed(window, "S,0,0,0,600,4,1,0,0")
         feed(window, "D,0,604,3,0,220,0,0,1,9,182")
         assert "电流基波质量 0.182" in window.drive_label.text()

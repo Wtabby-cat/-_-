@@ -337,10 +337,38 @@ tFoot.txt="正在读取温控或功率设置"
 if(msgCode==34)
 {
 tFoot.txt="设置已应用"
+if(msgA>0)
+{
+covx msgA,tFmt.txt,0,0
+tFoot.txt="温控功率上限"
+tFoot.txt=tFoot.txt+tFmt.txt
+tFoot.txt=tFoot.txt+"W"
+}
+if(msgB>0)
+{
+covx msgB,tFmt.txt,0,0
+tFoot.txt="禁止启动，目标温度须低于"
+tFoot.txt=tFoot.txt+tFmt.txt
+tFoot.txt=tFoot.txt+"度"
+}
 }
 if(msgCode==35)
 {
-tFoot.txt="温段未应用，请核对40和30度两段并重新应用"
+tFoot.txt="请核对温段并重新应用"
+if(msgA>0)
+{
+covx msgA,tFmt.txt,0,0
+tFoot.txt="温控功率上限"
+tFoot.txt=tFoot.txt+tFmt.txt
+tFoot.txt=tFoot.txt+"W"
+}
+if(msgB>0)
+{
+covx msgB,tFmt.txt,0,0
+tFoot.txt="禁止启动，目标温度须低于"
+tFoot.txt=tFoot.txt+tFmt.txt
+tFoot.txt=tFoot.txt+"度"
+}
 }
 if(msgCode==36)
 {
@@ -348,7 +376,7 @@ tFoot.txt="正在读取搜频上下限"
 }
 if(msgCode==37)
 {
-tFoot.txt="管件搜频下限11-30，上限31-40 kHz"
+tFoot.txt="搜频范围11-40 kHz，下限须小于上限"
 }
 if(msgCode==38)
 {
@@ -672,10 +700,38 @@ tFoot.txt="正在读取温控或功率设置"
 if(msgCode==34)
 {
 tFoot.txt="设置已应用"
+if(msgA>0)
+{
+covx msgA,tFmt.txt,0,0
+tFoot.txt="温控功率上限"
+tFoot.txt=tFoot.txt+tFmt.txt
+tFoot.txt=tFoot.txt+"W"
+}
+if(msgB>0)
+{
+covx msgB,tFmt.txt,0,0
+tFoot.txt="禁止启动，目标温度须低于"
+tFoot.txt=tFoot.txt+tFmt.txt
+tFoot.txt=tFoot.txt+"度"
+}
 }
 if(msgCode==35)
 {
-tFoot.txt="温段未应用，请核对40和30度两段并重新应用"
+tFoot.txt="请核对温段并重新应用"
+if(msgA>0)
+{
+covx msgA,tFmt.txt,0,0
+tFoot.txt="温控功率上限"
+tFoot.txt=tFoot.txt+tFmt.txt
+tFoot.txt=tFoot.txt+"W"
+}
+if(msgB>0)
+{
+covx msgB,tFmt.txt,0,0
+tFoot.txt="禁止启动，目标温度须低于"
+tFoot.txt=tFoot.txt+tFmt.txt
+tFoot.txt=tFoot.txt+"度"
+}
 }
 if(msgCode==36)
 {
@@ -683,7 +739,7 @@ tFoot.txt="正在读取搜频上下限"
 }
 if(msgCode==37)
 {
-tFoot.txt="管件搜频下限11-30，上限31-40 kHz"
+tFoot.txt="搜频范围11-40 kHz，下限须小于上限"
 }
 if(msgCode==38)
 {
@@ -1995,10 +2051,38 @@ tFoot.txt="正在读取温控或功率设置"
 if(msgCode==34)
 {
 tFoot.txt="设置已应用"
+if(msgA>0)
+{
+covx msgA,tFmt.txt,0,0
+tFoot.txt="温控功率上限"
+tFoot.txt=tFoot.txt+tFmt.txt
+tFoot.txt=tFoot.txt+"W"
+}
+if(msgB>0)
+{
+covx msgB,tFmt.txt,0,0
+tFoot.txt="禁止启动，目标温度须低于"
+tFoot.txt=tFoot.txt+tFmt.txt
+tFoot.txt=tFoot.txt+"度"
+}
 }
 if(msgCode==35)
 {
-tFoot.txt="温段未应用，请核对40和30度两段并重新应用"
+tFoot.txt="请核对温段并重新应用"
+if(msgA>0)
+{
+covx msgA,tFmt.txt,0,0
+tFoot.txt="温控功率上限"
+tFoot.txt=tFoot.txt+tFmt.txt
+tFoot.txt=tFoot.txt+"W"
+}
+if(msgB>0)
+{
+covx msgB,tFmt.txt,0,0
+tFoot.txt="禁止启动，目标温度须低于"
+tFoot.txt=tFoot.txt+tFmt.txt
+tFoot.txt=tFoot.txt+"度"
+}
 }
 if(msgCode==36)
 {
@@ -2006,7 +2090,7 @@ tFoot.txt="正在读取搜频上下限"
 }
 if(msgCode==37)
 {
-tFoot.txt="管件搜频下限11-30，上限31-40 kHz"
+tFoot.txt="搜频范围11-40 kHz，下限须小于上限"
 }
 if(msgCode==38)
 {

@@ -45,7 +45,7 @@ static void Fail(PowerError why)
 }
 void Power_Init(void)
 {
-  state=POWER_OFF; error=POWER_OK; target=IH_POWER_TARGET_W; limit=IH_PROGRAM_DEFAULT_POWER_LIMIT_W;
+  state=POWER_OFF; error=POWER_OK; target=limit=IH_PROGRAM_DEFAULT_POWER_LIMIT_W;
   reference=filtered=integral=0; Publish();
 }
 int Power_SetTargetW(float watts)
@@ -158,7 +158,7 @@ void Power_Task(uint32_t now,const Measurement *m,int locked,float target_lag_de
 #endif
   if (feedback_valid) {
     last_feedback=feedback;
-    if (feedback>=IH_POWER_TRIP_W) { Fail(POWER_EXCESS); return; }
+    if (feedback>=limit+IH_POWER_TRIP_MARGIN_W) { Fail(POWER_EXCESS); return; }
   }
   seen=1; last_sequence=m->power_sequence; last_sample=m->power_sample_tick;
   angle=(float)dbg_pwm_phase10;

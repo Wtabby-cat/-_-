@@ -121,14 +121,13 @@
 #define IH_LOW_BUS_ACQUIRE_PHASE10 1200U
 #define IH_LOW_BUS_SWEEP_MS       10U
 #define IH_LOW_BUS_COARSE_STEP100 20U
-#define IH_POWER_TARGET_W        150.0f
-/* Set to 0 to build the previous constant-power bench firmware. The temperature
- * controllers normalize their actuator against the existing 150 W range. */
+/* Watt base for the tuned thermal model and gains. */
+#define IH_THERMAL_POWER_BASE_W   150.0f
+/* Set to 0 for constant-power control at the applied HMI limit. */
 #ifndef IH_TEMPERATURE_OUTER_LOOP
 #define IH_TEMPERATURE_OUTER_LOOP  1
 #endif
-/* This fixture must never switch to the general-purpose thermal gains and
- * protections as a side effect of editing a stage on the display. */
+/* Keep the pipe tuning when the operator edits a stage. */
 #ifndef IH_PIPE_FIXTURE
 #define IH_PIPE_FIXTURE (IH_TEMPERATURE_OUTER_LOOP && IH_LOW_BUS_STARTUP)
 #endif
@@ -149,8 +148,18 @@
 #define IH_THERMAL_PID_KI           0.00013f
 #define IH_THERMAL_PID_KD           0.03f
 #define IH_THERMAL_RATE_TAU_S       2.0f
-/* Independent compensated-watt trip with 10% headroom above the target. */
-#define IH_POWER_TRIP_W          165.0f
+/* Pipe ROI mean, tuned against the 2026-12-30 power/temperature records.
+ * PID output and LADRC input are normalized by IH_THERMAL_POWER_BASE_W. */
+#define IH_PIPE_PID_KP              0.080f
+#define IH_PIPE_PID_KI              0.0005f
+#define IH_PIPE_PID_KD              0.050f
+#define IH_PIPE_B0                  2.0f
+#define IH_PIPE_WC                  0.18f
+#define IH_PIPE_WO                  0.45f
+#define IH_PIPE_FUZZY_WC            0.025f
+#define IH_PIPE_FUZZY_WO            0.065f
+/* Trip on valid power feedback at the applied HMI ceiling plus this margin. */
+#define IH_POWER_TRIP_MARGIN_W   100.0f
 #define IH_POWER_MIN_PHASE10     20U
 #define IH_POWER_MAX_PHASE10     1800U
 #define IH_POWER_KP_PHASE10_W    1.5f
@@ -190,7 +199,7 @@
 #define IH_HMI_RESYNC_MS          3000U
 /* Visible build identifier for field diagnostics. */
 #if IH_TEMPERATURE_OUTER_LOOP
-#define IH_FW_DIAG_VERSION        120226U
+#define IH_FW_DIAG_VERSION        120230U
 #else
 #define IH_FW_DIAG_VERSION        120219U
 #endif

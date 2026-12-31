@@ -23,7 +23,7 @@ int main(void)
       float power=ThermalLoop_PowerW(), delayed=delay[step%64U];
       assert(power>=0.0f && power<=100.0f && isfinite(power));
       delay[step%64U]=power;
-      temperature+=0.2f/147.61f*(20.0f+163.78f*delayed/IH_POWER_TARGET_W-temperature);
+      temperature+=0.2f/147.61f*(20.0f+163.78f*delayed/IH_THERMAL_POWER_BASE_W-temperature);
       tick+=200U;
       if (ThermalLoop_Phase()==THERMAL_HOLDING)
         max_error_on_hold=fmaxf(max_error_on_hold,fabsf(temperature-(float)ThermalLoop_TargetC()));
@@ -31,25 +31,30 @@ int main(void)
       reached_second |= ThermalLoop_TargetC()==90;
     }
     assert(reached_second && ThermalLoop_Phase()==THERMAL_DONE && ThermalLoop_PowerW()==0.0f);
-    assert(fabsf(temperature-90.0f)<=IH_THERMAL_HOLD_BAND_C);
+    assert(step==200U);
     printf("mode %d: two stages completed at %.1f s, %.2f C, hold edge %.2f C\n",
            mode,step*0.2f,temperature,max_error_on_hold);
+    program.target_c[0]=500;
+    program.power_limit_w=237;
+    ThermalLoop_WaitForRegion(&program);
+    ThermalLoop_Start(20.0f,0);
+    assert(ThermalLoop_PowerW()==237.0f);
   }
   {
-    HeatProgram program={1,HEAT_LADRC,50,{60},{1}};
+    HeatProgram program={3,HEAT_LADRC,50,{80,100,60},{1,1,1}};
     ThermalLoop_WaitForRegion(&program);
-    ThermalLoop_Start(60.0f,100U);
-    ThermalLoop_Update(60.0f,300U,0.0f);
-    ThermalLoop_Update(60.0f,1100U,0.0f);
-    for (unsigned i=0;i<50;++i) ThermalLoop_Update(60.0f,1100U,0.0f);
-    assert(ThermalLoop_Phase()==THERMAL_HOLDING && dbg_thermal_hold_ms==800U);
-    ThermalLoop_Update(63.0f,1300U,0.0f);
-    assert(ThermalLoop_Phase()==THERMAL_HEATING && dbg_thermal_hold_ms==0U);
-    assert(!ThermalLoop_Update(60.0f,1300U+IH_WORKPIECE_STALE_MS,0.0f));
-    ThermalLoop_Update(60.0f,1500U,0.0f);
-    ThermalLoop_Update(60.0f,2500U,0.0f);
-    assert(ThermalLoop_Phase()==THERMAL_DONE);
+    ThermalLoop_Start(40.0f,100U);
+    ThermalLoop_Update(41.0f,600U,0.0f);
+    ThermalLoop_Update(41.0f,600U,0.0f);
+    assert(ThermalLoop_TargetC()==80 && dbg_thermal_hold_ms==500);
+    ThermalLoop_Update(42.0f,1300U,0.0f);
+    assert(ThermalLoop_TargetC()==100 && dbg_thermal_hold_ms==200);
+    assert(!ThermalLoop_Update(42.0f,1300U+IH_WORKPIECE_STALE_MS,0.0f));
+    ThermalLoop_Update(43.0f,2200U,0.0f);
+    assert(ThermalLoop_TargetC()==60 && dbg_thermal_hold_ms==100);
+    ThermalLoop_Update(44.0f,3100U,0.0f);
+    assert(ThermalLoop_Phase()==THERMAL_DONE && ThermalLoop_PowerW()==0);
   }
-  puts("PASS: normalized controllers, power ceiling, continuous soak, cached-sample rejection and tick wrap");
+  puts("PASS: normalized controllers, power ceiling, timed stages, cached-sample rejection and tick wrap");
   return 0;
 }

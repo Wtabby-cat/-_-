@@ -29,7 +29,6 @@ int Program_Apply(const HeatProgram *p)
   uint32_t i;
 #if IH_PIPE_FIXTURE
   Program_RequireConfirmation();
-  if (!Program_IsPipe(p)) return 0;
 #endif
   if (p->count < 1 || p->count > (int32_t)IH_PROGRAM_STAGES ||
       p->mode < 0 || p->mode > 2 || p->power_limit_w < 1 || p->power_limit_w > IH_PROGRAM_POWER_LIMIT_MAX_W) return 0;
@@ -38,6 +37,20 @@ int Program_Apply(const HeatProgram *p)
   applied = *p;
   pending_confirmation=0U;
   ++revision;
+  return 1;
+}
+int Program_ApplyPowerLimit(int32_t watts)
+{
+  /* The power page owns one field. Never commit or discard a stage draft. */
+  if (watts<1 || watts>IH_PROGRAM_POWER_LIMIT_MAX_W) return 0;
+  applied.power_limit_w=watts;
+  ++revision;
+  return 1;
+}
+int Program_TargetsBelow(int32_t trip_c)
+{
+  int32_t i;
+  for (i=0;i<applied.count;i++) if (applied.target_c[i]>=trip_c) return 0;
   return 1;
 }
 int Program_NeedsConfirmation(void) { return pending_confirmation; }

@@ -255,12 +255,39 @@ int main(int argc, char **argv)
     assert(Tracking_StartupPhase10(25.0f)==IH_LOW_BUS_PROBE_PHASE10);
     assert(Tracking_StartupPhase10(30.0f)==IH_LOW_BUS_PROBE_PHASE10);
     sample.bus_v=28.0f; step(100);
-    assert(!App_StartSearch(1500,3000) && dbg_start_block==IH_START_SWEEP);
-    program.count=3; program.target_c[2]=30; program.hold_s[2]=30;
-    program.target_c[1]=120; program.hold_s[1]=300;
+    assert(App_StartSearch(1500,3000) && Tracking_Upper100()==3000);
+    assert(Tracking_StartupPhase10(sample.bus_v)==IH_PWM_FIXED_PHASE10);
+    App_Stop();
+    program.count=13;
     assert(!Program_Apply(&program) && Program_Revision()==1 && Program_IsPipe(Program_Get()));
     assert(!App_StartSearch(1500,4000) && dbg_start_block==IH_START_PROGRAM);
     program=*Program_Get();
+    program.target_c[0]=100; program.target_c[1]=60;
+    program.hold_s[0]=601;
+    assert(Program_Apply(&program) && Program_Get()->target_c[0]==100);
+    limits.ov=70;
+    assert(App_SaveProtection(&limits));
+    sample.bus_v=55; sample.current_peak_a=28; step(50);
+    assert(App_StartSearch(3100,4000) && Tracking_Lower100()==3100);
+    step(1);
+    sample.workpiece=(WorkpieceTemperature){100,100,101,99,tick,1,1};
+    for (elapsed=0;elapsed<601600;elapsed+=200) {
+      sample.workpiece.sample_tick=tick;
+      step(200);
+      assert(!App_Faults() && History_Recording());
+    }
+    assert(ThermalLoop_TargetC()==60);
+    sample.workpiece.high_c=150; sample.workpiece.sample_tick=tick; step(1);
+    assert(App_Faults()==IH_FAULT_WORKPIECE_HOT);
+    sample.workpiece.high_c=101; sample.bus_v=28; sample.current_peak_a=1; reset();
+    program.target_c[0]=42; program.target_c[1]=150;
+    assert(Program_Apply(&program) && !App_StartSearch(1500,4000) && dbg_start_block==IH_START_TEMP_LIMIT);
+    program.target_c[1]=32; program.hold_s[0]=45; program.count=3;
+    program.target_c[2]=27; program.hold_s[2]=20;
+    assert(Program_Apply(&program) && App_StartSearch(1500,4000));
+    assert(ThermalLoop_TargetC()==42 && !dbg_pwm_en);
+    App_Stop();
+    program.count=2; program.target_c[0]=40; program.target_c[1]=30; program.hold_s[0]=60;
     assert(Program_Apply(&program) && App_StartSearch(1500,4000));
     sample.bus_v=22.1f; step(1);
     assert(App_State()==IH_WAIT_REGION && History_Recording() && !dbg_start_block && !dbg_pwm_en);
@@ -320,7 +347,7 @@ int main(int argc, char **argv)
       for (elapsed=0;elapsed<15000 && !Tracking_Locked() && !App_Faults();elapsed+=100) {
         sample.workpiece.sample_tick=tick;
         step(100);
-        assert(ThermalLoop_PowerW()>=20 && ThermalLoop_PowerW()<=150);
+        assert(ThermalLoop_PowerW()>=20 && ThermalLoop_PowerW()<=program.power_limit_w);
       }
       printf("pipe mode %d: t=%u ms request=%.1f W, track=%u faults=%lu\n",
              mode,elapsed,ThermalLoop_PowerW(),Tracking_State(),(unsigned long)App_Faults());
@@ -443,9 +470,8 @@ int main(int argc, char **argv)
     assert(App_SaveProtection(&bench)); link_ok=1;
     sample.bus_v=28; step(300);
     programme.power_limit_w=150; assert(Program_Apply(&programme));
-    dbg_bench_request=0x53544152U; step(1);
+    dbg_bench_request=0x50524F42U; step(1);
     assert(dbg_bench_result==2 && !dbg_pwm_en && !dbg_bench_active);
-    programme.power_limit_w=IH_PROGRAM_DEFAULT_POWER_LIMIT_W; assert(Program_Apply(&programme));
     dbg_bench_request=0x53544152U; step(1);
     assert(dbg_bench_result==1 && dbg_bench_active && !dbg_bench_request);
     step(1000); assert(dbg_pwm_en && !App_Faults());
@@ -453,7 +479,9 @@ int main(int argc, char **argv)
     step(9998); assert(dbg_pwm_en);
     step(2); assert(!dbg_pwm_en && !dbg_bench_active && dbg_bench_result==3);
     sample.bus_v=31; step(20); dbg_bench_request=0x53544152U; step(1);
-    assert(dbg_bench_result==2 && !dbg_pwm_en);
+    assert(dbg_bench_result==1 && dbg_bench_active);
+    dbg_bench_request=0x53544F50U; step(1);
+    assert(!dbg_pwm_en && !dbg_bench_active);
     sample.bus_v=28; step(20); link_ok=0;
     dbg_bench_request=0x53544152U; step(1);
     assert(dbg_bench_result==2 && !dbg_pwm_en);
@@ -825,7 +853,7 @@ int main(int argc, char **argv)
   assert(Tracking_Locked() && Power_State()==POWER_REGULATE && fabsf(sample.active_power_w-50)<1.5f);
   assert(Power_SetTargetW(0)); step(1);
   assert(App_State()==IH_IDLE && !dbg_pwm_en && dbg_relay && App_Faults()==0);
-  start_and_wait(); force_power=1; forced_power=IH_POWER_TRIP_W+5; step(20);
+  start_and_wait(); force_power=1; forced_power=Program_Get()->power_limit_w+100.0f; step(20);
   assert((App_Faults()&IH_FAULT_POWER) && !dbg_pwm_en && dbg_relay && Power_Error()==POWER_EXCESS);
   assert(dbg_power_trip_w==forced_power);
   assert(phase_diagnostics_frozen && dbg_trip_power_w==forced_power);

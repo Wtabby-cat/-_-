@@ -16,6 +16,8 @@ volatile uint32_t dbg_pwm_en,dbg_bus_valid=1,dbg_trip_phase_reject=9;
 volatile float dbg_bus_v=22.1f,dbg_trip_bus_v=22.0f,dbg_trip_phase_quality_i=0.18218f;
 static IhState state;
 IhState App_State(void) { return state; }
+const ProtectionParams *App_Protection(void)
+{ static const ProtectionParams p={50,1,60,85,90,150}; return &p; }
 uint32_t App_StartBlockReasons(void) { return IH_START_WINDOW; }
 TrackState Tracking_State(void) { return TRACK_OFF; }
 TrackError Tracking_Error(void) { return TRACK_SIGNAL; }
@@ -58,6 +60,12 @@ int main(void)
   Vision_Task(tick+1,1,100,1,0);
 #if IH_TEMPERATURE_OUTER_LOOP
   expect_sent("$P,1,0,2,40,60*BF57\n");
+#if IH_PIPE_FIXTURE
+  Vision_Task(tick+2,1,100,1,0);
+  expect_sent("$P,1,1,2,30,30*CC55\n");
+  Vision_Task(tick+3,1,100,1,0);
+  expect_sent("$L,1,300,300,150*0513\n");
+#endif
 #else
   expect_sent("$P,1,0,3,60,600*FBF4\n");
 #endif

@@ -41,6 +41,7 @@ volatile uint32_t dbg_pwm_phase10=600;
 static int program_reply, program_invalid, program_gets;
 #if IH_PIPE_FIXTURE
 static int restored;
+static int edit_power=300,edit_temp=43;
 #endif
 static int screen_target, screen_power, screen_flags, screen_temp_mv, screen_angle;
 static int screen_workpiece, screen_component1, screen_component2;
@@ -95,13 +96,15 @@ static void screen_command(const char *cmd)
         else if(!strcmp(cmd+4,"fhi")) numeric(search_high);
         else if(!strcmp(cmd+4,"nseg")) numeric(program_invalid ? (IH_PIPE_FIXTURE ? 3 : 13) : 2);
         else if(!strcmp(cmd+4,"mode")) numeric(1);
-        else if(!strcmp(cmd+4,"plim")) numeric(300);
 #if IH_PIPE_FIXTURE
-        else if(!strcmp(cmd+4,"tg1")) numeric(40);
+        else if(!strcmp(cmd+4,"plim")) numeric(edit_power);
+        else if(!strcmp(cmd+4,"tg1")) numeric(edit_temp);
         else if(!strcmp(cmd+4,"hd1")) numeric(60);
         else if(!strcmp(cmd+4,"tg2")) numeric(program_invalid ? 120 : 30);
         else if(!strcmp(cmd+4,"hd2")) numeric(program_invalid ? 300 : 30);
         else if(!strcmp(cmd+4,"tg3") || !strcmp(cmd+4,"hd3")) numeric(30);
+#else
+        else if(!strcmp(cmd+4,"plim")) numeric(300);
 #endif
         else if(!strncmp(cmd+4,"tg",2)) numeric(80);
         else if(!strncmp(cmd+4,"hd",2)) numeric(300);
@@ -289,18 +292,30 @@ int main(int argc,char **argv)
   assert(screen_fw==IH_FW_DIAG_VERSION);
 #if IH_PIPE_FIXTURE
   if(argc>1 && !strcmp(argv[1],"pipe_hmi")) {
-    screen_page=1; program_reply=1; program_invalid=1; step(1500);
+    screen_page=1; program_reply=1; program_invalid=0; step(1500);
     { uint8_t edit_stage[]={0xA5,0x5A,2,1,0,3,0,0,0,255,255,255}; receive(edit_stage,sizeof(edit_stage)); }
     step(100); assert(Program_NeedsConfirmation());
-    restored=0; request(1,3); step(6500);
-    assert(program_gets==27 && Program_NeedsConfirmation() && restored==15);
-    assert(last_message==HMI_MSG_PROGRAM_INVALID && Program_Revision()==1);
+    restored=0; edit_power=85;
     screen_page=3; step(1500); request(3,3); step(2000);
-    assert(Program_NeedsConfirmation() && Program_Revision()==1);
+    assert(Program_NeedsConfirmation() && Program_Revision()==2 && restored==0);
+    assert(Program_Get()->power_limit_w==85 && Program_Get()->target_c[0]==40);
+    assert(last_message==HMI_MSG_PROGRAM_APPLIED && message_a==85 && message_b==0);
+    edit_power=301; request(3,3); step(2000);
+    assert(Program_Get()->power_limit_w==85 && Program_Revision()==2 && restored==0);
+    assert(last_message==HMI_MSG_SAVE_FAILED && Program_NeedsConfirmation());
+    edit_power=300;
     screen_page=1; program_invalid=0; step(1500); request(1,3); step(6500);
-    assert(!Program_NeedsConfirmation() && Program_Revision()==2 && Program_Get()->mode==HEAT_PID);
-    assert(last_message==HMI_MSG_PROGRAM_APPLIED && Program_IsPipe(Program_Get()));
-    puts("PASS: HMI restores 40/30, rejects inserted 120 and requires program confirmation");
+    assert(!Program_NeedsConfirmation() && Program_Revision()==3 && Program_Get()->mode==HEAT_PID);
+    assert(last_message==HMI_MSG_PROGRAM_APPLIED && Program_Get()->target_c[0]==43 && screen_target==430);
+    assert(message_a==300 && message_b==0 && program_gets==29);
+    edit_temp=100; request(1,3); step(6500);
+    assert(Program_Get()->target_c[0]==100 && message_b==0);
+    edit_temp=150; request(1,3); step(6500);
+    assert(Program_Get()->target_c[0]==150 && message_b==150);
+    edit_temp=0; request(1,3); step(6500);
+    assert(last_message==HMI_MSG_PROGRAM_INVALID && Program_NeedsConfirmation());
+    assert(Program_Get()->target_c[0]==150 && restored==0);
+    puts("PASS: independent power edits, editable temperatures, cap reporting and atomic rejection");
     return 0;
   }
 #endif

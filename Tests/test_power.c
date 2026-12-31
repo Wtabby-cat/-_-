@@ -46,7 +46,7 @@ static float run(float gain,float tau,float watts,unsigned count)
     assert(Power_State()!=POWER_FAILED);
     assert((int)dbg_pwm_phase10-(int)angle<=3);
     assert((int)angle-(int)dbg_pwm_phase10<=7);
-    assert(watts<IH_POWER_TRIP_W);
+    assert(watts<dbg_power_limit_w+100.0f);
   }
   return watts;
 }
@@ -87,8 +87,15 @@ static int TestCompensatedControl(void)
   }
   assert(fabsf(sample.compensated_power_w-33)<1 && dbg_power_using_compensation && dbg_power_limit_w==33);
   assert(Power_SetLimitW(70) && dbg_power_limit_w==70 && Power_TargetW()==40);
-  compensated_step(250,IH_POWER_TRIP_W,1);
-  assert(Power_Error()==POWER_EXCESS && dbg_power_trip_w==IH_POWER_TRIP_W);
+  compensated_step(250,169.9f,1);
+  assert(Power_Error()==POWER_OK);
+  compensated_step(250,170.0f,1);
+  assert(Power_Error()==POWER_EXCESS && dbg_power_trip_w==170.0f);
+  start(0,600);
+  compensated_step(405.0f,399.9f,0);
+  assert(Power_Error()==POWER_OK);
+  compensated_step(390.0f,400.0f,0);
+  assert(Power_Error()==POWER_EXCESS && dbg_power_trip_w==400.0f);
   start(0,900);
   assert(Power_Start(now,150,150));
   raw=40;
@@ -172,12 +179,12 @@ int main(void)
   start(0,200); sample.adc_clipped=1; step(10,1); assert(Power_Error()==POWER_FEEDBACK);
   start(0,200); sample.power_valid=0; step(10,1); assert(Power_Error()==POWER_FEEDBACK);
   start(0,200); step(NAN,1); assert(Power_Error()==POWER_FEEDBACK);
-  start(0,200); step(IH_POWER_TRIP_W,1); assert(Power_Error()==POWER_EXCESS && commands==0);
-  assert(dbg_power_trip_w==IH_POWER_TRIP_W && dbg_power_trip_phase10==200);
-  Power_Stop(); step(0,1); assert(dbg_power_trip_w==IH_POWER_TRIP_W);
+  start(0,200); step(400.0f,1); assert(Power_Error()==POWER_EXCESS && commands==0);
+  assert(dbg_power_trip_w==400.0f && dbg_power_trip_phase10==200);
+  Power_Stop(); step(0,1); assert(dbg_power_trip_w==400.0f);
   /* Display estimates cannot bypass the control path's original ceiling. */
   start(0,200); sample.compensated_power_w=40; sample.compensated_power_valid=1;
-  step(IH_POWER_TRIP_W,1); assert(Power_Error()==POWER_EXCESS && commands==0);
+  step(400.0f,1); assert(Power_Error()==POWER_EXCESS && commands==0);
   start(0,200); for(j=0;j<12;++j) step(-3,1);
   assert(Power_Error()==POWER_REVERSE && dbg_pwm_phase10==200 && commands==0);
   start(0,200); pwm_ok=0; step(10,1); assert(Power_Error()==POWER_PWM);

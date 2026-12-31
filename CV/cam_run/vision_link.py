@@ -10,16 +10,15 @@ MASK32 = 0xFFFFFFFF
 WAITING_FOR_REGION = 4
 # Firmware IH_FAULT_TEMP_LOST and IH_FAULT_WORKPIECE_HOT.
 TEMPERATURE_FAULTS = (1 << 1) | (1 << 8)
-PIPE_STAGES = ((40, 60), (30, 30))
 
 
 def drive_message(fields, status):
-    """Decode 120224/120225 diagnostics without changing run or ROI state."""
+    """Decode drive diagnostics without changing run or ROI state."""
     if len(fields) != 11 or fields[0] != "D" or status is None:
         raise ValueError("drive packet")
     run, tick, state, blocks, bus, pwm, track, error, reject, quality = map(int, fields[1:])
     if (run != status.run or not 0 <= tick <= MASK32 or ((tick-status.now_ms) & MASK32) > 500
-            or state not in range(6) or not 0 <= blocks < 8192 or not -1 <= bus <= 10000
+            or state not in range(6) or not 0 <= blocks < 16384 or not -1 <= bus <= 10000
             or pwm not in (0, 1) or track not in range(6) or error not in range(6)
             or reject not in range(13) or not 0 <= quality <= 1000
             or (state == 3) != bool(status.faults)
@@ -41,7 +40,7 @@ def drive_message(fields, status):
             detail = f"保护停机 0x{status.faults:X}"
         return f"故障时{voltage} · {detail}"
     if blocks:
-        labels = ((1024, "请核对两段温度并重新应用参数"), (2048, "搜频下限须 ≤ 30，上限须 > 30 kHz"),
+        labels = ((1024, "温段待应用"), (8192, "目标温度达到或超过保护值"), (2048, "搜频下限须 ≤ 30，上限须 > 30 kHz"),
                   (4096, "管件启动范围 25–30 V"), (1, "保护参数无效"), (2, "ADC 未就绪"),
                   (4, "母线采样无效"), (8, "欠压"), (16, "过压"), (32, "过流"),
                   (64, "硬件保护"), (128, "故障未复位"), (256, "屏幕离线"), (512, "状态忙"))

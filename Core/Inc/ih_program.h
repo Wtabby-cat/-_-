@@ -18,6 +18,8 @@ static inline int Program_IsPipe(const HeatProgram *p)
 /* The temperature controller snapshots the applied plan on START. */
 void Program_Init(void);
 int Program_Apply(const HeatProgram *program);
+int Program_ApplyPowerLimit(int32_t watts);
+int Program_TargetsBelow(int32_t trip_c);
 int Program_NeedsConfirmation(void);
 void Program_RequireConfirmation(void);
 const HeatProgram *Program_Get(void);

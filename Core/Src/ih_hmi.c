@@ -68,7 +68,7 @@ static int32_t TargetC(void)
 {
 #if IH_TEMPERATURE_OUTER_LOOP
   int32_t target=ThermalLoop_TargetC();
-  if (target>0) return target;
+  if (Active() && target>0) return target;
 #endif
   return Program_Get()->target_c[0];
 }
@@ -140,6 +140,9 @@ static void StartBlocked(void)
 {
   uint32_t reasons = dbg_start_block;
   if (reasons & IH_START_PROGRAM) Footer(HMI_MSG_PROGRAM_INVALID);
+  else if (reasons & IH_START_TEMP_LIMIT) {
+    Begin(); Message(HMI_MSG_PROGRAM_INVALID,0,App_Protection()->ot3); Commit();
+  }
   else if (reasons & IH_START_SWEEP) Footer(HMI_MSG_SEARCH_INVALID);
   else if (reasons & IH_START_WINDOW) Footer(HMI_MSG_START_BUS);
   else if (reasons & IH_START_PARAMS) Footer(HMI_MSG_START_PARAMS);
@@ -355,16 +358,18 @@ static void Event(const HmiEvent *e)
           Begin(); Command("clearPlot=1"); Commit(); Footer(HMI_MSG_STARTED);
         }
       } else if (query_kind != 0U) {
-        if (!Active() && !(query_kind==2U && Program_NeedsConfirmation()) && Program_Apply(&program_candidate))
-          Footer(HMI_MSG_PROGRAM_APPLIED);
-        else {
+        if (!Active() && (query_kind==2U ? Program_ApplyPowerLimit(program_candidate.power_limit_w) :
+                                          Program_Apply(&program_candidate))) {
 #if IH_PIPE_FIXTURE
-          /* Restore only the applied program, never discard protection edits. */
-          Begin(); PublishProgramFields(); Command("sel=1"); Command("stagepage=0"); Command("dirty=1");
-          if (page==1U) Command("click bTable,0");
-          Commit();
+          int32_t trip=App_Protection()->ot3;
+          int32_t limit=Program_Get()->power_limit_w;
+          Begin(); Message(HMI_MSG_PROGRAM_APPLIED,limit,Program_TargetsBelow(trip) ? 0 : trip); Commit();
+#else
+          Footer(HMI_MSG_PROGRAM_APPLIED);
 #endif
-          Footer(HMI_MSG_PROGRAM_INVALID);
+        } else {
+          /* Leave rejected fields editable. Never overwrite the other page. */
+          Footer(query_kind==2U ? HMI_MSG_SAVE_FAILED : HMI_MSG_PROGRAM_INVALID);
         }
       } else if (App_SaveProtection(&candidate)) {
         Begin(); Command("saved=1"); Commit();

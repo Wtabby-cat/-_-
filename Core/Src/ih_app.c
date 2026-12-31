@@ -114,6 +114,7 @@ void App_Stop(void)
 {
   if (HeatingActive()) elapsed_ms = HAL_GetTick() - start_tick;
   StopOutputs();
+  dbg_bench_active=0U;
   uv_tracking = 0U;
   state = fault_mask ? IH_FAULT : IH_IDLE;
 }
@@ -175,13 +176,6 @@ static uint32_t PresentFaults(uint8_t check_running)
   in.hw_ov = (uint8_t)dbg_ovp; in.hw_oc = (uint8_t)dbg_ocp;
   in.running = check_running;
   flags = Protection_Evaluate(&protection, &in);
-#if IH_TEMPERATURE_OUTER_LOOP
-  /* Additional low-voltage fixture guards. Never relax saved limits. */
-  if (Program_IsPipe(Program_Get()) && check_running) {
-    if (m.bus_valid && (m.bus_peak_v>=50.0f || m.bus_v>=50.0f)) flags|=IH_FAULT_OV;
-    if (m.adc_valid && m.current_peak_a>=25.0f) flags|=IH_FAULT_OC;
-  }
-#endif
   /* UV uses the DC mean; preserve software OV against any sampled peak. */
   if (m.bus_valid && protection.ov > 0 && m.bus_peak_v >= (float)protection.ov) flags |= IH_FAULT_OV;
   return flags;
@@ -201,7 +195,6 @@ static uint32_t TemperatureFault(const WorkpieceTemperature *m, uint32_t now)
 {
   if (!m->valid || !m->region_valid || now-m->sample_tick>=IH_WORKPIECE_STALE_MS)
     return IH_FAULT_TEMP_LOST;
-  if (Program_IsPipe(Program_Get()) && m->high_c>=50.0f) return IH_FAULT_WORKPIECE_HOT;
   if (m->high_c>=(float)protection.ot3) return IH_FAULT_WORKPIECE_HOT;
   return 0U;
 }
@@ -212,7 +205,6 @@ static void TemperatureTask(void)
   uint32_t now=HAL_GetTick(), fault;
   float delivered_w=0.0f, request;
   Measurement_Get(&m);
-  if (Program_IsPipe(Program_Get()) && now-start_tick>=600000U) { App_Stop(); return; }
   fault=TemperatureFault(&m.workpiece,now);
   if (state==IH_WAIT_REGION) {
     /* Use a new region packet from this START request. During the wait the
@@ -265,9 +257,8 @@ static uint32_t QualifyRunningUV(uint32_t faults)
 static uint32_t PipeStartBlocks(const Measurement *m)
 {
   uint32_t blocked=0U;
-  if (Program_NeedsConfirmation() || !Program_IsPipe(Program_Get())) blocked|=IH_START_PROGRAM;
-  if (Tracking_Lower100()>IH_LOW_BUS_PROBE100 || Tracking_Upper100()<=IH_LOW_BUS_PROBE100)
-    blocked|=IH_START_SWEEP;
+  if (Program_NeedsConfirmation()) blocked|=IH_START_PROGRAM;
+  if (protection.ot3>0 && !Program_TargetsBelow(protection.ot3)) blocked|=IH_START_TEMP_LIMIT;
   if (!m->bus_valid || !isfinite(m->bus_v) || HAL_GetTick()-m->bus_sample_tick>=IH_BUS_STALE_MS)
     blocked|=IH_START_BUS;
   /* Bus voltage selects the ramp. Never combine a prepared PWM ramp with
@@ -405,7 +396,7 @@ static void BenchTask(uint32_t now)
     if (fault_mask==0U) { Measurement_Get(&m); CapturePhase(&m); }
     App_Stop(); dbg_bench_active=0U; dbg_bench_result=4U;
   }
-  if (dbg_bench_active && (now-bench_tick>=10000U || now-bench_start>=240000U)) {
+  if (dbg_bench_active && now-bench_tick>=10000U) {
     App_Stop(); dbg_bench_active=0U; dbg_bench_result=3U;
   }
   if (!request) return;
@@ -417,13 +408,18 @@ static void BenchTask(uint32_t now)
     dbg_bench_result=App_ResetFault() ? 1U : 2U;
   } else if (request==0x4B454550U && dbg_bench_active) { /* KEEP */
     bench_tick=now; dbg_bench_result=1U;
-  } else if ((request==0x53544152U || request==0x50524F42U) && !dbg_bench_active) {
-    uint32_t upper=request==0x50524F42U ? dbg_bench_probe100 : 4000U;
+  } else if (request==0x53544152U && !dbg_bench_active) {
+    if (App_Start()) {
+      bench_tick=now; dbg_bench_active=1U; dbg_bench_result=1U;
+    }
+  } else if (request==0x50524F42U && !dbg_bench_active) {
+    uint32_t upper=dbg_bench_probe100;
     Measurement_Get(&m);
     if (upper>=2500U && upper<=4000U && dbg_bench_probe_phase10>=20U && dbg_bench_probe_phase10<=900U &&
         m.bus_valid && m.bus_v>=25.0f && m.bus_v<=30.0f &&
-        Program_Get()->power_limit_w<=IH_PROGRAM_DEFAULT_POWER_LIMIT_W && App_StartSearch(1500U,upper)) {
-      bench_tick=bench_start=now; dbg_bench_active=request==0x50524F42U ? 2U : 1U; dbg_bench_result=1U;
+        Program_Get()->power_limit_w<=IH_PROGRAM_DEFAULT_POWER_LIMIT_W &&
+        App_StartSearch(1500U,upper)) {
+      bench_tick=bench_start=now; dbg_bench_active=2U; dbg_bench_result=1U;
     }
   }
 }
@@ -503,7 +499,7 @@ void App_Task(void)
 #if IH_TEMPERATURE_OUTER_LOOP
         const float startup_w=ThermalLoop_PowerW();
 #else
-        const float startup_w=IH_POWER_TARGET_W;
+        const float startup_w=(float)Program_Get()->power_limit_w;
 #endif
         faults = PresentFaults(1U);
         if (dbg_ovp_fault) faults |= IH_FAULT_OV;

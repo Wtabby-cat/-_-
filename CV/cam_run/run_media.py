@@ -18,9 +18,15 @@ def render_curve(path):
     from matplotlib.figure import Figure
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     rows = []
+    plan = ""
+    outcome = ""
     with path.open(encoding="utf-8-sig") as file:
         for row in csv.reader(file, delimiter="\t"):
-            if len(row) >= 6 and row[0][:1].isdigit():
+            if row and row[0].startswith("# 设定 "):
+                plan = row[0][5:]
+            elif row and row[0].startswith(("# HMI 停止", "# 温控程序完成", "# 板端故障")):
+                outcome = row[0][2:]
+            elif len(row) >= 6 and row[0][:1].isdigit():
                 rows.append([float(x) if x else np.nan for x in row[:5]])
     if not rows:
         return
@@ -32,6 +38,8 @@ def render_curve(path):
     ax.step(sec, target, where="post", color="#bc552c", ls="--", label="Setpoint")
     ax.plot(sec, mean, lw=1.6, color="#006768", label="ROI mean")
     ax.set(title=path.stem, xlabel="Elapsed time (s)", ylabel="Temperature (°C)")
+    if plan:
+        fig.suptitle(f"已应用温段：{plan}　{outcome}", fontfamily="Microsoft YaHei", fontsize=12)
     ax.grid(alpha=.18)
     ax.legend(ncol=3, loc="best")
     fig.savefig(path.with_suffix(".png"))

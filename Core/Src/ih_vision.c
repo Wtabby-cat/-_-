@@ -176,6 +176,15 @@ void Vision_Task(uint32_t now,uint32_t run_id,uint32_t start_tick,uint8_t record
                  (long)p->target_c[next_stage],(long)p->hold_s[next_stage]);
     if (Publish(frame,len)) { ++next_stage; plan_tick=now; }
   }
+#if IH_PIPE_FIXTURE
+  else if (next_stage==(unsigned)p->count) {
+    /* One extra packet per completed plan. Preserve older S/P/M/D frames. */
+    long limit=p->power_limit_w;
+    len=snprintf(frame,sizeof(frame),"$L,%lu,%ld,%ld,%ld",(unsigned long)revision,
+                 limit,limit,(long)App_Protection()->ot3);
+    if (Publish(frame,len)) ++next_stage;
+  }
+#endif
 }
 #else
 void Vision_Task(uint32_t now,uint32_t run_id,uint32_t start_tick,uint8_t recording,uint32_t faults)

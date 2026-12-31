@@ -20,7 +20,7 @@ import cfrp_thermal_ui as ui
 import fotric_focus
 from fotric_legend import read_legend
 import thermal_data as thermal
-from vision_link import Decoder, MASK32, PIPE_STAGES, Plan, Status, drive_message, frame, setpoint
+from vision_link import Decoder, MASK32, Plan, Status, drive_message, frame, setpoint
 from run_media import RunRecording, MODES
 
 HERE = Path(__file__).resolve().parent
@@ -227,6 +227,7 @@ class FotricWindow(W.QMainWindow):
         self.plan = Plan()
         self.board_status = None
         self.drive_detail = ""
+        self.plan_limits = None
         self.drive_at = 0.0
         self.status_at = self.last_log_at = self.last_send_at = self.last_log_frame = 0.0
         self.last_sent_frame = 0.0
@@ -330,6 +331,9 @@ class FotricWindow(W.QMainWindow):
         self.clock = ui.label("等待 HMI 启动", "muted")
         title.addWidget(self.clock)
         right.addLayout(title)
+        self.plan_label = ui.label("", "muted")
+        self.plan_label.setWordWrap(True)
+        right.addWidget(self.plan_label)
         self.drive_label = ui.label("", "muted")
         self.drive_label.setWordWrap(True)
         right.addWidget(self.drive_label)
@@ -408,6 +412,7 @@ class FotricWindow(W.QMainWindow):
 
     def link_lost(self, reason):
         self.drive_detail = ""
+        self.plan_limits = None
         self.drive_label.clear()
         self.serial_state.setToolTip("")
         self.serial_state.setText(reason)
@@ -422,8 +427,12 @@ class FotricWindow(W.QMainWindow):
     def show_drive(self):
         status = self.board_status
         warning = ""
-        if self.plan.stages and self.plan.stages != PIPE_STAGES:
-            warning = "管件温段不符，请核对 40℃×60秒、30℃×30秒"
+        if self.plan_limits and status and not status.faults:
+            configured, effective, trip = self.plan_limits
+            if any(target >= trip for target, _ in self.plan.stages):
+                warning = f"目标须低于 {trip} ℃"
+            elif effective < configured:
+                warning = f"设定上限 {configured} W · 温控上限 {effective} W"
         detail = self.drive_detail
         if not detail and status and status.faults & 4:
             detail = "搜频或锁相故障，逆变已停"
@@ -434,6 +443,13 @@ class FotricWindow(W.QMainWindow):
     def on_packet(self, fields):
         now = time.monotonic()
         try:
+            if fields[0] == "L" and len(fields) == 5 and self.serial_online:
+                revision, configured, effective, trip = map(int, fields[1:])
+                if (revision == self.plan.revision and 1 <= effective <= configured <= 300
+                        and 1 <= trip <= 999):
+                    self.plan_limits = configured, effective, trip
+                    self.show_drive()
+                return
             if fields[0] == "D" and self.serial_online:
                 self.drive_detail = drive_message(fields, self.board_status)
                 self.drive_at = now
@@ -447,7 +463,7 @@ class FotricWindow(W.QMainWindow):
                     measured = "缺测" if feedback == -1 else f"{feedback/100:.1f} W"
                     self.serial_state.setToolTip(
                         f"{MODES[mode]} · 设定上限 {ceiling} W · 请求 {requested/100:.1f} W · "
-                        f"反馈 {measured} · 保温 {hold/1000:.1f} s")
+                        f"反馈 {measured} · 温段计时 {hold/1000:.1f} s")
                     elapsed = ((tick-status.start_ms) & MASK32)/1000
                     if status.recording and elapsed <= status.elapsed + 1:
                         try:
@@ -482,6 +498,7 @@ class FotricWindow(W.QMainWindow):
             old_revision = self.plan.revision
             self.plan.expect(status.revision)
             if self.plan.revision != old_revision:
+                self.plan_limits = None
                 if self.record.file is None:
                     self.chart.reset_run()
                 self.update_plan()
@@ -504,6 +521,8 @@ class FotricWindow(W.QMainWindow):
 
     def update_plan(self):
         self.show_drive()
+        stages = " → ".join(f"{t} ℃ × {s} s" for t, s in self.plan.stages)
+        self.plan_label.setText(f"已应用温段　{stages}" if stages else "")
         self.chart.stages = self.plan.stages
         self.record.set_plan(self.plan.stages)
         self.chart.update()
@@ -658,6 +677,7 @@ class FotricWindow(W.QMainWindow):
             self.serial_state.setToolTip("")
             self.serial_state.setText("等候主控状态")
             self.drive_detail = ""
+            self.plan_limits = None
             self.drive_label.clear()
         fresh = self.sample if self.sample and now-self.sample_at <= STALE_FRAME else None
         self.focus_button.setEnabled(self.can_focus(now))

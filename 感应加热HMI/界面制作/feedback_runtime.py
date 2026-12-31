@@ -32,6 +32,14 @@ def render():
                       'covx msgB,tFmt.txt,0,0',
                       'tFoot.txt=tFoot.txt+tFmt.txt',
                       f'tFoot.txt=tFoot.txt+"{unit}，请复位"']
+        elif m.get('format')=='program':
+            lines += [f'tFoot.txt="{m["text"]}"',
+                      'if(msgA>0)', '{', 'covx msgA,tFmt.txt,0,0',
+                      'tFoot.txt="温控功率上限"', 'tFoot.txt=tFoot.txt+tFmt.txt',
+                      'tFoot.txt=tFoot.txt+"W"', '}',
+                      'if(msgB>0)', '{', 'covx msgB,tFmt.txt,0,0',
+                      'tFoot.txt="禁止启动，目标温度须低于"', 'tFoot.txt=tFoot.txt+tFmt.txt',
+                      'tFoot.txt=tFoot.txt+"度"', '}']
         else:
             lines += [f'tFoot.txt="{m["text"]}"']
         lines += ['}']

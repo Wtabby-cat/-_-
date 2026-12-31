@@ -97,6 +97,12 @@ for pid in range(7):
         if message.get('format') in ('uv', 'uv_history', 'oc'):
             unit='A' if message.get('format')=='oc' else 'V'
             assert text == message['text'] + f'：17.0{unit}，门限18{unit}，请复位'
+        elif message.get('format') == 'program':
+            assert text == '禁止启动，目标温度须低于18度'
+            for a, expected in ((0, message['text']), (150, '温控功率上限150W')):
+                rt.g.update(msgCode=code, msgA=a, msgB=0, msgPush=1)
+                rt.execute(['click bInput,0'])
+                assert rt.get('tFoot.txt') == expected
         else:
             assert text == message['text']
         width = sum(glyphs[c.encode('gbk').ljust(2, b'\0')] for c in text)

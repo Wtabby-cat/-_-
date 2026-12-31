@@ -11,11 +11,6 @@ volatile float dbg_thermal_target_c, dbg_thermal_power_w;
 volatile float dbg_thermal_z1, dbg_thermal_z2, dbg_thermal_wc, dbg_thermal_wo;
 
 static float Clamp(float x, float min, float max) { return fminf(fmaxf(x,min),max); }
-static float PowerLimit(void)
-{
-  /* The configured maximum and the validated drive envelope are independent. */
-  return fminf((float)plan.power_limit_w,IH_POWER_TARGET_W);
-}
 ThermalPhase ThermalLoop_Phase(void) { return phase; }
 int32_t ThermalLoop_TargetC(void) { return phase==THERMAL_OFF ? 0 : plan.target_c[stage]; }
 float ThermalLoop_PowerW(void) { return request_w; }
@@ -42,7 +37,7 @@ static const int8_t controller_rules[7][7] = {
 
 static float Triangle(float x) { return fmaxf(0.0f,1.0f-fabsf(x)); }
 
-static void FuzzyBandwidths(float error, float error_rate, float *wc, float *wo)
+static void FuzzyBandwidths(float error, float error_rate, int pipe, float *wc, float *wo)
 {
   float inputs[2]={Clamp(error*IH_THERMAL_FUZZY_E,-3.0f,3.0f),
                    Clamp(error_rate*IH_THERMAL_FUZZY_EC,-3.0f,3.0f)};
@@ -74,24 +69,24 @@ static void FuzzyBandwidths(float error, float error_rate, float *wc, float *wo)
       numerator[axis]+=x*activity; denominator[axis]+=activity;
     }
   }
-  *wc+=IH_THERMAL_FUZZY_WC*numerator[0]/denominator[0];
-  *wo+=IH_THERMAL_FUZZY_WO*numerator[1]/denominator[1];
+  *wc+=(pipe ? IH_PIPE_FUZZY_WC : IH_THERMAL_FUZZY_WC)*numerator[0]/denominator[0];
+  *wo+=(pipe ? IH_PIPE_FUZZY_WO : IH_THERMAL_FUZZY_WO)*numerator[1]/denominator[1];
 }
 
 static void UpdateRequest(float mean, float dt, float delivered_w)
 {
   float target=(float)ThermalLoop_TargetC();
-  float limit=PowerLimit()/IH_POWER_TARGET_W;
-  /* Pipe model uses a smaller measured heating rate than the thesis plant.
-   * Keep the observer input in the same units as actual delivered watts. */
-  int pipe=Program_IsPipe(&plan);
-  float b0=pipe ? 0.42f : IH_THERMAL_B0;
+  float limit=(float)plan.power_limit_w/IH_THERMAL_POWER_BASE_W;
+  int pipe=IH_PIPE_FIXTURE || Program_IsPipe(&plan);
+  float b0=pipe ? IH_PIPE_B0 : IH_THERMAL_B0;
   float command;
   if (plan.mode==HEAT_PID) {
     float error=target-mean;
-    float gain=pipe ? 4.5f : 1.0f;
-    float pd=gain*(IH_THERMAL_PID_KP*error-IH_THERMAL_PID_KD*rate);
-    float next=Clamp(integral+dt*gain*IH_THERMAL_PID_KI*error,0.0f,limit);
+    float kp=pipe ? IH_PIPE_PID_KP : IH_THERMAL_PID_KP;
+    float ki=pipe ? IH_PIPE_PID_KI : IH_THERMAL_PID_KI;
+    float kd=pipe ? IH_PIPE_PID_KD : IH_THERMAL_PID_KD;
+    float pd=kp*error-kd*rate;
+    float next=Clamp(integral+dt*ki*error,0.0f,limit);
     /* Integrate toward the available range when positive-only heating saturates. */
     if ((pd+next>=0.0f || error>0.0f) && (pd+next<=limit || error<0.0f)) integral=next;
     command=pd+integral;
@@ -99,14 +94,14 @@ static void UpdateRequest(float mean, float dt, float delivered_w)
   } else {
     float wc=IH_THERMAL_WC, wo=IH_THERMAL_WO;
     float correction=mean-z1;
-    if (pipe) { wc=0.038f; wo=0.12f; }
-    if (plan.mode==HEAT_FUZZY_LADRC) FuzzyBandwidths((pipe ? 5.0f : 1.0f)*(target-z1),-rate,&wc,&wo);
-    z1+=dt*(z2+b0*Clamp(delivered_w/IH_POWER_TARGET_W,0.0f,1.0f)+2.0f*wo*correction);
+    if (pipe) { wc=IH_PIPE_WC; wo=IH_PIPE_WO; }
+    if (plan.mode==HEAT_FUZZY_LADRC) FuzzyBandwidths((pipe ? 5.0f : 1.0f)*(target-z1),-rate,pipe,&wc,&wo);
+    z1+=dt*(z2+b0*fmaxf(delivered_w,0.0f)/IH_THERMAL_POWER_BASE_W+2.0f*wo*correction);
     z2+=dt*wo*wo*correction;
     command=(wc*(target-z1)-z2)/b0;
     dbg_thermal_wc=wc; dbg_thermal_wo=wo;
   }
-  request_w=IH_POWER_TARGET_W*Clamp(command,0.0f,limit);
+  request_w=Clamp(command*IH_THERMAL_POWER_BASE_W,0.0f,(float)plan.power_limit_w);
   if (pipe && mean>=target+0.8f) request_w=0.0f;
 }
 
@@ -144,23 +139,23 @@ int ThermalLoop_Update(float mean_c, uint32_t sample_tick, float delivered_w)
   last_sample=sample_tick;
   rate+=(dt/(IH_THERMAL_RATE_TAU_S+dt))*((mean_c-previous_mean)/dt-rate);
   previous_mean=mean_c;
-  if (fabsf(mean_c-(float)ThermalLoop_TargetC())<=(Program_IsPipe(&plan) ? 0.8f : IH_THERMAL_HOLD_BAND_C)) {
-    if (phase==THERMAL_HOLDING) hold_ms+=elapsed;
-    phase=THERMAL_HOLDING;
-    if (hold_ms>=(uint32_t)plan.hold_s[stage]*1000U) {
-      if (stage+1U==(unsigned)plan.count) {
-        phase=THERMAL_DONE; request_w=0.0f; Publish(); return 1;
-      }
-      ++stage; hold_ms=0U; phase=THERMAL_HEATING;
-      if (plan.target_c[stage]<plan.target_c[stage-1U]) {
-        /* Do not carry the previous soak power into a downward step. */
-        z1=mean_c; z2=integral=rate=request_w=0.0f;
-        Publish(); return 1;
-      }
+  /* A stage starts with the first valid region sample. Preserve a sample's
+   * overrun at boundaries so the schedule does not drift between stages. */
+  hold_ms+=elapsed;
+  while (hold_ms>=(uint32_t)plan.hold_s[stage]*1000U) {
+    uint32_t duration=(uint32_t)plan.hold_s[stage]*1000U;
+    if (stage+1U==(unsigned)plan.count) {
+      hold_ms=duration; phase=THERMAL_DONE; request_w=0.0f; Publish(); return 1;
     }
-  } else {
-    hold_ms=0U; phase=THERMAL_HEATING;
+    hold_ms-=duration;
+    ++stage;
+    if (plan.target_c[stage]<plan.target_c[stage-1U]) {
+      z1=mean_c; z2=integral=rate=0.0f;
+    }
   }
+  phase=fabsf(mean_c-(float)ThermalLoop_TargetC())<=
+        ((IH_PIPE_FIXTURE || Program_IsPipe(&plan)) ? 0.8f : IH_THERMAL_HOLD_BAND_C)
+        ? THERMAL_HOLDING : THERMAL_HEATING;
   UpdateRequest(mean_c,dt,delivered_w);
   Publish();
   return 1;
